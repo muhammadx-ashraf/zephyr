@@ -583,6 +583,8 @@ struct udc_dwc3_data {
 #endif
 	/* Next expected control transfer */
 	atomic_t expected_xfer;
+	/* True if current control transfer has a data stage (wLength != 0) */
+	bool three_stage;
 	/* Serialize DEPCMD register access across SMP (API vs event worker) */
 	struct k_mutex cmd_mutex;
 };
@@ -1089,44 +1091,39 @@ static int udc_dwc3_trb_bulk(const struct device *const dev,
 /*
  * Control buffers
  *
- * There is no worker for control buffers, and instead udc_dwc3_ctrl_next()/udc_dwc3_ctrl_try()
- * is called whenever there is an opportunity to send more, and only when all conditions are met.
+ * There is no worker for control buffers; udc_dwc3_ctrl_next()/udc_dwc3_ctrl_try()
+ * run whenever a buffer is queued or an EP0 event arrives.
  *
- * DWC3 internal control buffer state machine does not support them being submitted out of order.
- * This means the driver has to wait the XferNotReady event from the host to make sure the order
- * is respected. This trusts the host for sending the requests in correct order.
- *
- * The USB stack will submit the control buffers out of order, which is supported by most USB
- * controllers (i.e. IN and OUT submitted at the same time rather than one after another).
- *
- *  The TRBs are effectively submitted when the following conditions are met:
- *
- * - There is a buffer ready for ths endopint.
- * - There is an XferNotReady event submitted.
- * - The other endpoint is not busy anymore
+ * DWC3 programming model (Linux/U-Boot): start the DATA phase as soon as the
+ * gadget queues the buffer. Only the STATUS phase is started on-demand from
+ * XferNotReady(STATUS). Waiting for XferNotReady(DATA) is racy: a second
+ * XferNotReady(DATA) while DATA is in flight leaves a stale DATA_* bit that
+ * outranks STATUS_* in ctrl_next and permanently blocks the status stage.
  */
 
 static void udc_dwc3_ctrl_next_in(const struct device *const dev,
 				  struct net_buf *const buf)
 {
-	struct udc_data *const data = dev->data;
-	const struct usb_setup_packet *const setup = (void *)data->setup;
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const struct udc_buf_info bi = *udc_get_buf_info(buf);
 
 	if (bi.data) {
-		LOG_DBG("TRB_CONTROL_IN_DATA len %d, data %p", buf->len, (void *)buf->data);
+		LOG_DBG("TRB_CONTROL_IN_DATA len %d", buf->len);
 		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
 		udc_dwc3_trb_ctrl_in(dev, buf, UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_DATA);
-	} else if (bi.status && setup->wLength == 0) {
+	} else if (bi.status && !priv->three_stage) {
 		buf->size = 0;
-		LOG_DBG("TRB_CONTROL_IN_STATUS_2 len %d, data %p", buf->len, (void *)buf->data);
+		LOG_DBG("TRB_CONTROL_IN_STATUS_2");
 		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_STATUS_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 		udc_dwc3_trb_ctrl_in(dev, buf, UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_STATUS_2);
 	} else if (bi.status) {
 		buf->size = 0;
-		LOG_DBG("TRB_CONTROL_IN_STATUS_3 len %d, data %p", buf->len, (void *)buf->data);
+		LOG_DBG("TRB_CONTROL_IN_STATUS_3");
 		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_STATUS_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 		udc_dwc3_trb_ctrl_in(dev, buf, UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_STATUS_3);
 	} else {
 		LOG_ERR("Unknown buffer IN type");
@@ -1141,17 +1138,20 @@ static void udc_dwc3_ctrl_next_out(const struct device *const dev,
 	const struct udc_buf_info bi = *udc_get_buf_info(buf);
 
 	if (bi.setup) {
-		LOG_DBG("TRB_CONTROL_OUT_SETUP size %d, data %p", buf->size, (void *)buf->data);
-		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_SETUP);
+		LOG_DBG("TRB_CONTROL_OUT_SETUP size %d", buf->size);
+		/* New control transfer: drop any stale DATA/STATUS expectations */
+		atomic_set(&priv->expected_xfer, 0);
 		udc_dwc3_trb_ctrl_out(dev, buf, UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_SETUP);
 	} else if (bi.data) {
-		LOG_DBG("TRB_CONTROL_OUT_DATA size %d, data %p", buf->size, (void *)buf->data);
+		LOG_DBG("TRB_CONTROL_OUT_DATA size %d", buf->size);
 		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 		udc_dwc3_trb_ctrl_out(dev, buf, UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_DATA);
 	} else if (bi.status) {
 		buf->size = 0;
-		LOG_DBG("TRB_CONTROL_OUT_STATUS_3 size %d, data %p", buf->size, (void *)buf->data);
+		LOG_DBG("TRB_CONTROL_OUT_STATUS_3");
 		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_STATUS_OUT);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 		udc_dwc3_trb_ctrl_out(dev, buf, UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_STATUS_3);
 	} else {
 		LOG_ERR("Unknown buffer OUT, size %d, data %p", buf->size, (void *)buf->data);
@@ -1191,21 +1191,19 @@ static void udc_dwc3_ctrl_next(const struct device *const dev)
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const struct udc_dwc3_config *const cfg = dev->config;
 
+	/* STATUS outranks stale DATA bits (see XferNotReady race above) */
 	if (atomic_test_bit(&priv->expected_xfer, UDC_DWC3_CTRL_SETUP)) {
 		udc_dwc3_ctrl_try(dev, &cfg->ep_data_out[0]);
-
-	} else if (atomic_test_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN)) {
-		udc_dwc3_ctrl_try(dev, &cfg->ep_data_in[0]);
 	} else if (atomic_test_bit(&priv->expected_xfer, UDC_DWC3_CTRL_STATUS_IN)) {
 		udc_dwc3_ctrl_try(dev, &cfg->ep_data_in[0]);
-
-	} else if (atomic_test_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT)) {
-		udc_dwc3_ctrl_try(dev, &cfg->ep_data_out[0]);
 	} else if (atomic_test_bit(&priv->expected_xfer, UDC_DWC3_CTRL_STATUS_OUT)) {
 		udc_dwc3_ctrl_try(dev, &cfg->ep_data_out[0]);
-
+	} else if (atomic_test_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN)) {
+		udc_dwc3_ctrl_try(dev, &cfg->ep_data_in[0]);
+	} else if (atomic_test_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT)) {
+		udc_dwc3_ctrl_try(dev, &cfg->ep_data_out[0]);
 	} else {
-		LOG_INF("No XferNotReady event yet, waiting");
+		LOG_DBG("No EP0 phase pending");
 	}
 }
 
@@ -1418,6 +1416,9 @@ static void udc_dwc3_on_ctrl_in(const struct device *const dev)
 		atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_SETUP);
 	} else if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_DATA) {
 		LOG_HEXDUMP_DBG(buf->data, buf->len, "CTRL DATA packet sent");
+		/* Drop stale XferNotReady(DATA) bits so STATUS can proceed */
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 	} else if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_SETUP) {
 		LOG_ERR("Unexpected SETUP IN packet");
 	} else {
@@ -1447,7 +1448,6 @@ static void udc_dwc3_on_ctrl_out(const struct device *const dev)
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const uint32_t trb_trbctl = ep_data->trb_buf[0].ctrl & UDC_DWC3_TRB_CTRL_TRBCTL_MASK;
 	const uint32_t trb_status = ep_data->trb_buf[0].status;
-	struct udc_buf_info bi;
 	struct net_buf *buf;
 
 	if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_SETUP) {
@@ -1469,6 +1469,7 @@ static void udc_dwc3_on_ctrl_out(const struct device *const dev)
 		}
 
 		buf->len = 0;
+		priv->three_stage = (sys_le16_to_cpu(setup_packet->wLength) != 0);
 
 		/* Latency optimization: set the address immediately to be able to be able
 		 * to ACK/NAK the first packets from the host with the new address,
@@ -1480,54 +1481,70 @@ static void udc_dwc3_on_ctrl_out(const struct device *const dev)
 		}
 
 		LOG_HEXDUMP_DBG(setup_packet, sizeof(*setup_packet), "Submitting SETUP");
+		atomic_set(&priv->expected_xfer, 0);
 		udc_setup_received(dev, setup_packet);
-	} else {
-		buf = udc_buf_get(&ep_data->cfg);
-		if (buf == NULL) {
-			LOG_INF("Missing buffer for ep 0x%02X", ep_data->cfg.addr);
-			udc_submit_event(dev, UDC_EVT_ERROR, -ENOBUFS);
-			return;
-		}
-
-		/* Update the size to what the hardware reports */
-		buf->len = buf->size - FIELD_GET(UDC_DWC3_TRB_STATUS_BUFSIZ_MASK, trb_status);
-
-		if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_DATA) {
-			LOG_HEXDUMP_DBG(buf->data, buf->len, "CTRL DATA received");
-		} else if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_STATUS_3) {
-			buf->len = 0;
-			LOG_HEXDUMP_DBG(buf->data, buf->len, "CTRL STATUS received");
-			atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_SETUP);
-		} else {
-			LOG_ERR("Unexpected OUT packet type: 0x%x", trb_trbctl);
-		}
-
-		udc_submit_ep_event(dev, buf, 0);
+		memset((void *)&ep_data->trb_buf[0], 0, sizeof(ep_data->trb_buf[0]));
+		udc_ep_set_busy(&ep_data->cfg, false);
+		udc_dwc3_ctrl_next(dev);
+		return;
 	}
 
-	memset(&ep_data->trb_buf[0], 0x00, sizeof(ep_data->trb_buf[0]));
+	buf = udc_buf_get(&ep_data->cfg);
+	if (buf == NULL) {
+		LOG_INF("Missing buffer for ep 0x%02X", ep_data->cfg.addr);
+		udc_submit_event(dev, UDC_EVT_ERROR, -ENOBUFS);
+		return;
+	}
 
-	/* Used when receiving a completed buffer from the hardware: mark as free */
+	/* Update the size to what the hardware reports */
+	buf->len = buf->size - FIELD_GET(UDC_DWC3_TRB_STATUS_BUFSIZ_MASK, trb_status);
+
+	if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_DATA) {
+		LOG_HEXDUMP_DBG(buf->data, buf->len, "CTRL DATA received");
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
+	} else if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_STATUS_3) {
+		buf->len = 0;
+		LOG_HEXDUMP_DBG(buf->data, buf->len, "CTRL STATUS received");
+		atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_SETUP);
+	} else {
+		LOG_ERR("Unexpected OUT packet type: 0x%x", trb_trbctl);
+	}
+
+	udc_submit_ep_event(dev, buf, 0);
+
+	memset((void *)&ep_data->trb_buf[0], 0, sizeof(ep_data->trb_buf[0]));
 	udc_ep_set_busy(&ep_data->cfg, false);
-
-	bi = *udc_get_buf_info(buf);
 	udc_dwc3_ctrl_next(dev);
 }
 
 static void udc_dwc3_on_xfer_not_ready_in(const struct device *const dev, const uint32_t evt)
 {
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
+	const struct udc_dwc3_config *const cfg = dev->config;
 
 	switch (evt & UDC_DWC3_DEPEVT_STATUS_CONTROL_MASK) {
 	case UDC_DWC3_DEPEVT_STATUS_CONTROL_SETUP:
 		LOG_ERR("Invalid event (SETUP IN not possible)");
 		break;
 	case UDC_DWC3_DEPEVT_STATUS_CONTROL_DATA:
-		LOG_DBG("UDC_DWC3_DEPEVT_STATUS_CONTROL_DATA (IN)");
+		/*
+		 * DATA is started when the buffer is queued (Linux model). A
+		 * second XferNotReady(DATA) while EP0 is busy must not latch
+		 * DATA_IN — that bit used to outrank STATUS and stall enum.
+		 */
+		if (udc_ep_is_busy(&cfg->ep_data_in[0].cfg) ||
+		    udc_ep_is_busy(&cfg->ep_data_out[0].cfg)) {
+			LOG_DBG("ignore XferNotReady(DATA IN) while EP0 busy");
+			break;
+		}
+		LOG_DBG("XferNotReady(DATA IN)");
 		atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
 		break;
 	case UDC_DWC3_DEPEVT_STATUS_CONTROL_STATUS:
-		LOG_DBG("UDC_DWC3_DEPEVT_STATUS_CONTROL_STATUS (IN)");
+		LOG_DBG("XferNotReady(STATUS IN)");
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 		atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_STATUS_IN);
 		break;
 	}
@@ -1538,17 +1555,25 @@ static void udc_dwc3_on_xfer_not_ready_in(const struct device *const dev, const 
 static void udc_dwc3_on_xfer_not_ready_out(const struct device *const dev, const uint32_t evt)
 {
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
+	const struct udc_dwc3_config *const cfg = dev->config;
 
 	switch (evt & UDC_DWC3_DEPEVT_STATUS_CONTROL_MASK) {
 	case UDC_DWC3_DEPEVT_STATUS_CONTROL_SETUP:
 		LOG_ERR("Invalid event (SETUP OUT not expected to have an event)");
 		break;
 	case UDC_DWC3_DEPEVT_STATUS_CONTROL_DATA:
-		LOG_DBG("UDC_DWC3_DEPEVT_STATUS_CONTROL_DATA (OUT)");
+		if (udc_ep_is_busy(&cfg->ep_data_in[0].cfg) ||
+		    udc_ep_is_busy(&cfg->ep_data_out[0].cfg)) {
+			LOG_DBG("ignore XferNotReady(DATA OUT) while EP0 busy");
+			break;
+		}
+		LOG_DBG("XferNotReady(DATA OUT)");
 		atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 		break;
 	case UDC_DWC3_DEPEVT_STATUS_CONTROL_STATUS:
-		LOG_DBG("UDC_DWC3_DEPEVT_STATUS_CONTROL_STATUS (OUT)");
+		LOG_DBG("XferNotReady(STATUS OUT)");
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_IN);
+		atomic_clear_bit(&priv->expected_xfer, UDC_DWC3_CTRL_DATA_OUT);
 		atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_STATUS_OUT);
 		break;
 	}
@@ -1875,6 +1900,7 @@ static int udc_dwc3_ep_enqueue(const struct device *const dev,
 			       struct net_buf *const buf)
 {
 	struct udc_dwc3_ep_data *const ep_data = CONTAINER_OF(ep_cfg, struct udc_dwc3_ep_data, cfg);
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const struct udc_buf_info bi = *udc_get_buf_info(buf);
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 
@@ -1885,6 +1911,20 @@ static int udc_dwc3_ep_enqueue(const struct device *const dev,
 	udc_buf_put(ep_cfg, buf);
 
 	if (USB_EP_GET_IDX(ep_data->cfg.addr) == 0) {
+		/*
+		 * Start DATA as soon as the stack queues it (SNPS/Linux model).
+		 * STATUS remains on-demand via XferNotReady. Skip while a bus
+		 * reset is in flight — CONNECTDONE will re-arm SETUP.
+		 */
+		if (bi.data) {
+			if (USB_EP_DIR_IS_IN(ep_cfg->addr)) {
+				atomic_set_bit(&priv->expected_xfer,
+					       UDC_DWC3_CTRL_DATA_IN);
+			} else {
+				atomic_set_bit(&priv->expected_xfer,
+					       UDC_DWC3_CTRL_DATA_OUT);
+			}
+		}
 		udc_dwc3_ctrl_next(dev);
 	} else {
 		/* Process this buffer along with other waiting */

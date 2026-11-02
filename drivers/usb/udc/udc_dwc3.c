@@ -2181,6 +2181,7 @@ static int udc_dwc3_enable(const struct device *const dev)
 	const struct udc_dwc3_config *const cfg = dev->config;
 	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
+	uint32_t reg;
 	int ret;
 
 	LOG_INF("Enabling DWC3 driver");
@@ -2189,6 +2190,19 @@ static int udc_dwc3_enable(const struct device *const dev)
 	if (ret != 0) {
 		return ret;
 	}
+
+	/*
+	 * Take USB2 PHY out of suspend before pull-up (Agilex5 Linux uses
+	 * snps,dis_u2_susphy-quirk; SUSPHY blocks D+ connect).
+	 */
+	reg = sys_read32(base + UDC_DWC3_GUSB2PHYCFG);
+	reg &= ~UDC_DWC3_GUSB2PHYCFG_SUSPHY;
+	sys_write32(reg, base + UDC_DWC3_GUSB2PHYCFG);
+
+	reg = sys_read32(base + UDC_DWC3_GCTL);
+	LOG_WRN("pre-pullup GCTL=0x%08x GUSB2PHYCFG=0x%08x DSTS=0x%08x",
+		reg, sys_read32(base + UDC_DWC3_GUSB2PHYCFG),
+		sys_read32(base + UDC_DWC3_DSTS));
 
 	/* First packet to be expected */
 	atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_SETUP);

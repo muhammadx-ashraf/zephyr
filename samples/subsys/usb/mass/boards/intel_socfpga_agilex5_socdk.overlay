@@ -1,0 +1,21 @@
+/*
+ * Copyright (C) 2024 Intel Corporation
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * DWC3 device mode on Agilex5 usb31 (snps,dwc3) with a RAM disk LUN.
+ */
+
+zephyr_udc0: &usb31 {
+	status = "okay";
+};
+
+/ {
+	ramdisk0 {
+		compatible = "zephyr,ram-disk";
+		disk-name = "RAM";
+		sector-size = <512>;
+		sector-count = <192>;
+	};
+};

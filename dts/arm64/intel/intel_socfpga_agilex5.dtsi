@@ -439,4 +439,20 @@
 		reg = <0x80100000 DT_SIZE_M(8)>;
 		device_type = "memory";
 	};
+
+	usb31: usb31@11000000 {
+		compatible = "snps,dwc3";
+		reg = <0x11000000 0x100000>;
+		reg-names = "base";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 94 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		num-in-endpoints = <8>;
+		num-out-endpoints = <8>;
+		num-bidir-endpoints = <16>;
+		maximum-speed = "high-speed";
+		/* Required on Agilex5 (same as Linux altr,agilex5-dwc3). */
+		snps,dis-u2-susphy-quirk;
+		snps,dis-u3-susphy-quirk;
+		status = "disabled";
+	};
 };

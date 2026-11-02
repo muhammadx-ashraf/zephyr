@@ -578,6 +578,8 @@ struct udc_dwc3_data {
 #endif
 	/* Next expected control transfer */
 	atomic_t expected_xfer;
+	/* Serialize DEPCMD register access across SMP (API vs event worker) */
+	struct k_mutex cmd_mutex;
 };
 
 /*
@@ -684,8 +686,8 @@ static void udc_dwc3_unlock(const struct device *const dev)
  * is reset whenever the command completes.
  */
 
-static uint32_t udc_dwc3_depcmd(const struct device *const dev,
-				const uint32_t addr, const uint32_t cmd)
+static uint32_t udc_dwc3_depcmd_unlocked(const struct device *const dev,
+					 const uint32_t addr, const uint32_t cmd)
 {
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 	k_timepoint_t end = sys_timepoint_calc(K_MSEC(1000));
@@ -715,9 +717,23 @@ static uint32_t udc_dwc3_depcmd(const struct device *const dev,
 	return FIELD_GET(UDC_DWC3_DEPCMD_XFERRSCIDX_MASK, reg);
 }
 
+static uint32_t udc_dwc3_depcmd(const struct device *const dev,
+				const uint32_t addr, const uint32_t cmd)
+{
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
+	uint32_t rscidx;
+
+	k_mutex_lock(&priv->cmd_mutex, K_FOREVER);
+	rscidx = udc_dwc3_depcmd_unlocked(dev, addr, cmd);
+	k_mutex_unlock(&priv->cmd_mutex);
+
+	return rscidx;
+}
+
 static void udc_dwc3_depcmd_ep_config(const struct device *const dev,
 				      struct udc_dwc3_ep_data *const ep_data)
 {
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 	uint32_t param0 = 0;
 	uint32_t param1 = 0;
@@ -774,23 +790,27 @@ static void udc_dwc3_depcmd_ep_config(const struct device *const dev,
 	 */
 	param1 |= FIELD_PREP(UDC_DWC3_DEPCMDPAR1_DEPCFG_EPNUMBER_MASK, ep_data->epn);
 
+	k_mutex_lock(&priv->cmd_mutex, K_FOREVER);
 	sys_write32(param0, base + UDC_DWC3_DEPCMDPAR0(ep_data->epn));
 	sys_write32(param1, base + UDC_DWC3_DEPCMDPAR1(ep_data->epn));
-
-	udc_dwc3_depcmd(dev, UDC_DWC3_DEPCMD(ep_data->epn), UDC_DWC3_DEPCMD_DEPCFG);
+	udc_dwc3_depcmd_unlocked(dev, UDC_DWC3_DEPCMD(ep_data->epn), UDC_DWC3_DEPCMD_DEPCFG);
+	k_mutex_unlock(&priv->cmd_mutex);
 }
 
 static void udc_dwc3_depcmd_ep_xfer_config(const struct device *const dev,
 					   struct udc_dwc3_ep_data *const ep_data)
 {
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 	uint32_t reg;
 
 	LOG_DBG("DepXferConfig: ep=0x%02x", ep_data->cfg.addr);
 
 	reg = FIELD_PREP(UDC_DWC3_DEPCMDPAR0_DEPXFERCFG_NUMXFERRES_MASK, 1);
+	k_mutex_lock(&priv->cmd_mutex, K_FOREVER);
 	sys_write32(reg, base + UDC_DWC3_DEPCMDPAR0(ep_data->epn));
-	udc_dwc3_depcmd(dev, UDC_DWC3_DEPCMD(ep_data->epn), UDC_DWC3_DEPCMD_DEPXFERCFG);
+	udc_dwc3_depcmd_unlocked(dev, UDC_DWC3_DEPCMD(ep_data->epn), UDC_DWC3_DEPCMD_DEPXFERCFG);
+	k_mutex_unlock(&priv->cmd_mutex);
 }
 
 static void udc_dwc3_depcmd_set_stall(const struct device *const dev,
@@ -819,6 +839,7 @@ static void udc_dwc3_depcmd_clear_stall(const struct device *const dev,
 static void udc_dwc3_depcmd_start_xfer(const struct device *const dev,
 				       struct udc_dwc3_ep_data *const ep_data)
 {
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 	uint32_t reg;
 
@@ -828,11 +849,12 @@ static void udc_dwc3_depcmd_start_xfer(const struct device *const dev,
 	reg |= UDC_DWC3_DCTL_ULSTCHNGREQ_REMOTEWAKEUP;
 	sys_write32(reg, base + UDC_DWC3_DCTL);
 
+	k_mutex_lock(&priv->cmd_mutex, K_FOREVER);
 	sys_write32(HI32((uintptr_t)ep_data->trb_buf), base + UDC_DWC3_DEPCMDPAR0(ep_data->epn));
 	sys_write32(LO32((uintptr_t)ep_data->trb_buf), base + UDC_DWC3_DEPCMDPAR1(ep_data->epn));
-
-	ep_data->xferrscidx =
-		udc_dwc3_depcmd(dev, UDC_DWC3_DEPCMD(ep_data->epn), UDC_DWC3_DEPCMD_DEPSTRTXFER);
+	ep_data->xferrscidx = udc_dwc3_depcmd_unlocked(dev, UDC_DWC3_DEPCMD(ep_data->epn),
+							UDC_DWC3_DEPCMD_DEPSTRTXFER);
+	k_mutex_unlock(&priv->cmd_mutex);
 
 	LOG_DBG("DepStartXfer done ep=0x%02x xferrscidx=0x%x",
 		ep_data->cfg.addr, ep_data->xferrscidx);
@@ -841,12 +863,15 @@ static void udc_dwc3_depcmd_start_xfer(const struct device *const dev,
 static void udc_dwc3_depcmd_update_xfer(const struct device *const dev,
 					struct udc_dwc3_ep_data *const ep_data)
 {
-	uint32_t flags = 0;
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
+	uint32_t flags;
 
-	flags |= UDC_DWC3_DEPCMD_DEPUPDXFER;
-	flags |= FIELD_PREP(UDC_DWC3_DEPCMD_XFERRSCIDX_MASK, ep_data->xferrscidx);
-
-	udc_dwc3_depcmd(dev, UDC_DWC3_DEPCMD(ep_data->epn), flags);
+	/* Hold cmd_mutex across xferrscidx read + DEPCMD to avoid SMP TOCTOU */
+	k_mutex_lock(&priv->cmd_mutex, K_FOREVER);
+	flags = UDC_DWC3_DEPCMD_DEPUPDXFER |
+		FIELD_PREP(UDC_DWC3_DEPCMD_XFERRSCIDX_MASK, ep_data->xferrscidx);
+	udc_dwc3_depcmd_unlocked(dev, UDC_DWC3_DEPCMD(ep_data->epn), flags);
+	k_mutex_unlock(&priv->cmd_mutex);
 
 	LOG_INF("DepUpdateXfer done ep 0x%02x, addr 0x%08x, data 0x%08x, xferrscidx 0x%x",
 		ep_data->cfg.addr, UDC_DWC3_DEPCMD(ep_data->epn), flags, ep_data->xferrscidx);
@@ -856,10 +881,14 @@ static void udc_dwc3_depcmd_end_xfer(const struct device *const dev,
 				     struct udc_dwc3_ep_data *const ep_data,
 				     uint32_t flags)
 {
-	flags |= FIELD_PREP(UDC_DWC3_DEPCMD_XFERRSCIDX_MASK, ep_data->xferrscidx);
-	flags |= UDC_DWC3_DEPCMD_DEPENDXFER;
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
+	uint32_t cmd;
 
-	udc_dwc3_depcmd(dev, UDC_DWC3_DEPCMD(ep_data->epn), flags);
+	k_mutex_lock(&priv->cmd_mutex, K_FOREVER);
+	cmd = flags | UDC_DWC3_DEPCMD_DEPENDXFER |
+	      FIELD_PREP(UDC_DWC3_DEPCMD_XFERRSCIDX_MASK, ep_data->xferrscidx);
+	udc_dwc3_depcmd_unlocked(dev, UDC_DWC3_DEPCMD(ep_data->epn), cmd);
+	k_mutex_unlock(&priv->cmd_mutex);
 
 	LOG_DBG("DepEndXfer done ep=0x%02x", ep_data->cfg.addr);
 }
@@ -1771,6 +1800,14 @@ static void udc_dwc3_event_worker(struct k_work *work)
 	const struct udc_dwc3_config *const cfg = dev->config;
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
 
+	/*
+	 * Serialize vs USBD API (enqueue/enable/halt) the same way DWC2 does.
+	 * cmd_mutex alone is not enough: EP0 TRB/expected_xfer/busy and bulk
+	 * rings are shared. Zephyr udc mutex is recursive, so nested lock from
+	 * udc_setup_received() is safe.
+	 */
+	udc_lock_internal(dev, K_FOREVER);
+
 	while (sys_read32(base + UDC_DWC3_GEVNTCOUNT(0)) > 0) {
 		const uint32_t evt = cfg->evt_buf[priv->evt_next];
 
@@ -1785,6 +1822,8 @@ static void udc_dwc3_event_worker(struct k_work *work)
 	/* Allow further interrupts */
 	sys_clear_bits(base + UDC_DWC3_GEVNTSIZ(0), UDC_DWC3_GEVNTSIZ_EVNTINTRPTMASK);
 	cfg->irq_enable_func();
+
+	udc_unlock_internal(dev);
 }
 
 static void udc_dwc3_irq_handler(void *const ptr)
@@ -2193,10 +2232,13 @@ static void udc_dwc3_ep_worker(struct k_work *const work)
 	struct net_buf *buf;
 	int ret;
 
+	udc_lock_internal(dev, K_FOREVER);
+
 	LOG_DBG("checking for pending transfers for EP 0x%02x", ep_data->cfg.addr);
 
 	if (ep_data->cfg.stat.halted) {
 		LOG_DBG("endpoint is halted, not processing buffers");
+		udc_unlock_internal(dev);
 		return;
 	}
 
@@ -2213,6 +2255,8 @@ static void udc_dwc3_ep_worker(struct k_work *const work)
 
 		udc_buf_get(&ep_data->cfg);
 	}
+
+	udc_unlock_internal(dev);
 }
 
 /*
@@ -2236,6 +2280,7 @@ static int udc_dwc3_driver_preinit(const struct device *const dev)
 	DEVICE_MMIO_NAMED_MAP(dev, base, K_MEM_CACHE_NONE);
 
 	k_mutex_init(&data->mutex);
+	k_mutex_init(&priv->cmd_mutex);
 	k_work_init(&priv->event_work, udc_dwc3_event_worker);
 
 	data->caps.rwup = false;

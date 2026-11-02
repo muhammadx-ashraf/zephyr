@@ -1019,10 +1019,12 @@ static void udc_dwc3_trb_ctrl_out(const struct device *const dev, struct net_buf
 	struct udc_dwc3_ep_data *const ep_data = &cfg->ep_data_out[0];
 	volatile struct udc_dwc3_trb *const trb = ep_data->trb_buf;
 
+	/* Match U-Boot dwc3_ep0_start_trans: HWO|ISP_IMI|IOC|LST */
 	trb[0].addr_lo = LO32((uintptr_t)buf->data);
 	trb[0].addr_hi = HI32((uintptr_t)buf->data);
 	trb[0].status = buf->size;
-	trb[0].ctrl = ctrl | UDC_DWC3_TRB_CTRL_LST | UDC_DWC3_TRB_CTRL_HWO;
+	trb[0].ctrl = ctrl | UDC_DWC3_TRB_CTRL_ISP_IMI | UDC_DWC3_TRB_CTRL_IOC |
+		      UDC_DWC3_TRB_CTRL_LST | UDC_DWC3_TRB_CTRL_HWO;
 
 	udc_dwc3_depcmd_start_xfer(dev, ep_data);
 }
@@ -1034,22 +1036,24 @@ static void udc_dwc3_trb_ctrl_in(const struct device *const dev,
 	const struct udc_dwc3_config *const cfg = dev->config;
 	struct udc_dwc3_ep_data *const ep_data = &cfg->ep_data_in[0];
 	volatile struct udc_dwc3_trb *const trb = ep_data->trb_buf;
+	const uint32_t trb_flags = ctrl | UDC_DWC3_TRB_CTRL_ISP_IMI | UDC_DWC3_TRB_CTRL_IOC |
+				   UDC_DWC3_TRB_CTRL_HWO;
 
 	if (udc_ep_buf_has_zlp(buf)) {
 		trb[0].addr_lo = LO32((uintptr_t)buf->data);
 		trb[0].addr_hi = HI32((uintptr_t)buf->data);
 		trb[0].status = buf->len;
-		trb[0].ctrl = ctrl | UDC_DWC3_TRB_CTRL_CHN | UDC_DWC3_TRB_CTRL_HWO;
+		trb[0].ctrl = trb_flags | UDC_DWC3_TRB_CTRL_CHN;
 
 		trb[1].addr_lo = 0;
 		trb[1].addr_hi = 0;
 		trb[1].status = 0;
-		trb[1].ctrl = ctrl | UDC_DWC3_TRB_CTRL_LST | UDC_DWC3_TRB_CTRL_HWO;
+		trb[1].ctrl = trb_flags | UDC_DWC3_TRB_CTRL_LST;
 	} else {
 		trb[0].addr_lo = LO32((uintptr_t)buf->data);
 		trb[0].addr_hi = HI32((uintptr_t)buf->data);
 		trb[0].status = buf->len;
-		trb[0].ctrl = ctrl | UDC_DWC3_TRB_CTRL_LST | UDC_DWC3_TRB_CTRL_HWO;
+		trb[0].ctrl = trb_flags | UDC_DWC3_TRB_CTRL_LST;
 	}
 
 	udc_dwc3_depcmd_start_xfer(dev, ep_data);

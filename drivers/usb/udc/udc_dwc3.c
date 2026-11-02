@@ -2078,6 +2078,36 @@ static enum udc_bus_speed udc_dwc3_device_speed(const struct device *const dev)
 	return 0;
 }
 
+static int udc_dwc3_run_stop(const struct device *const dev, const bool is_on)
+{
+	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
+	uint32_t timeout = 500;
+	uint32_t reg;
+
+	reg = sys_read32(base + UDC_DWC3_DCTL);
+	if (is_on) {
+		reg |= UDC_DWC3_DCTL_RUNSTOP;
+	} else {
+		reg &= ~UDC_DWC3_DCTL_RUNSTOP;
+	}
+	sys_write32(reg, base + UDC_DWC3_DCTL);
+
+	/* Mirror U-Boot dwc3_gadget_run_stop(): wait for DevCtrlHlt */
+	do {
+		reg = sys_read32(base + UDC_DWC3_DSTS);
+		if (is_on) {
+			if (!(reg & UDC_DWC3_DSTS_DEVCTRLHLT)) {
+				return 0;
+			}
+		} else if (reg & UDC_DWC3_DSTS_DEVCTRLHLT) {
+			return 0;
+		}
+		k_busy_wait(1);
+	} while (--timeout);
+
+	return -ETIMEDOUT;
+}
+
 static int udc_dwc3_enable(const struct device *const dev)
 {
 	const struct udc_dwc3_config *const cfg = dev->config;
@@ -2095,8 +2125,12 @@ static int udc_dwc3_enable(const struct device *const dev)
 	/* First packet to be expected */
 	atomic_set_bit(&priv->expected_xfer, UDC_DWC3_CTRL_SETUP);
 
-	/* Enable the DWC3 events */
-	sys_set_bits(base + UDC_DWC3_DCTL, UDC_DWC3_DCTL_RUNSTOP);
+	ret = udc_dwc3_run_stop(dev, true);
+	if (ret != 0) {
+		LOG_ERR("RUN/STOP set timed out (DSTS=0x%08x)",
+			sys_read32(base + UDC_DWC3_DSTS));
+		return ret;
+	}
 
 	/* Enable the IRQ (for now, just schedule a first work queue job) */
 	cfg->irq_enable_func();
@@ -2106,13 +2140,16 @@ static int udc_dwc3_enable(const struct device *const dev)
 
 static int udc_dwc3_disable(const struct device *const dev)
 {
-	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
+	int ret;
 
 	LOG_DBG("Disabling DWC3 driver");
 
-	sys_clear_bits(base + UDC_DWC3_DCTL, UDC_DWC3_DCTL_RUNSTOP);
+	ret = udc_dwc3_run_stop(dev, false);
+	if (ret != 0) {
+		LOG_ERR("RUN/STOP clear timed out");
+	}
 
-	return 0;
+	return ret;
 }
 
 static int udc_dwc3_init(const struct device *const dev)

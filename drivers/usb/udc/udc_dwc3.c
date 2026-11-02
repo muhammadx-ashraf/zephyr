@@ -99,6 +99,8 @@ LOG_MODULE_REGISTER(dwc3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define UDC_DWC3_DEPCMD(n)					(0xc80c + 16 * (n))
 /* Common fields to DEPCMD */
 #define UDC_DWC3_DEPCMD_HIPRI_FORCERM				(1 << 11)
+/* Bit 11: HiPri/ForceRM for EndXfer; ClearPendIN for ClearStall (SS IN only) */
+#define UDC_DWC3_DEPCMD_CLEARPENDIN				(1 << 11)
 #define UDC_DWC3_DEPCMD_STATUS_MASK				GENMASK(15, 12)
 #define UDC_DWC3_DEPCMD_STATUS_OK				(0 << 12)
 #define UDC_DWC3_DEPCMD_STATUS_CMDERR				(1 << 12)
@@ -829,12 +831,25 @@ static void udc_dwc3_depcmd_set_stall(const struct device *const dev,
 }
 
 static void udc_dwc3_depcmd_clear_stall(const struct device *const dev,
-					struct udc_dwc3_ep_data *const ep_data,
-					uint32_t flags)
+					struct udc_dwc3_ep_data *const ep_data)
 {
-	LOG_DBG("DepClearStall ep=0x%02x", ep_data->cfg.addr);
+	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
+	uint32_t flags = UDC_DWC3_DEPCMD_DEPCSTALL;
+	uint32_t spd;
 
-	flags |= UDC_DWC3_DEPCMD_DEPCSTALL;
+	/*
+	 * ClearPendIN (DEPCMD bit 11) is only valid for IN endpoints at
+	 * SuperSpeed+. Using it at HS/FS makes ClearStall hang (CMDACT stuck);
+	 * see Linux "usb: dwc3: fix Clear Stall EP command failure".
+	 */
+	if (USB_EP_DIR_IS_IN(ep_data->cfg.addr)) {
+		spd = sys_read32(base + UDC_DWC3_DSTS) & UDC_DWC3_DSTS_CONNECTSPD_MASK;
+		if (spd == UDC_DWC3_DSTS_CONNECTSPD_SS) {
+			flags |= UDC_DWC3_DEPCMD_CLEARPENDIN;
+		}
+	}
+
+	LOG_DBG("DepClearStall ep=0x%02x flags=0x%x", ep_data->cfg.addr, flags);
 
 	udc_dwc3_depcmd(dev, UDC_DWC3_DEPCMD(ep_data->epn), flags);
 }
@@ -1886,9 +1901,9 @@ static int udc_dwc3_ep_resume(const struct device *const dev,
 	struct net_buf *buf;
 	int ret;
 
-	/* Reset all ongoing transfers on non-control OUT endpoints */
-	if (USB_EP_GET_IDX(ep_data->cfg.addr) > 0) {
-		udc_dwc3_depcmd_clear_stall(dev, ep_data, UDC_DWC3_DEPCMD_HIPRI_FORCERM);
+	/* ClearStall only if the EP was actually halted; otherwise DEPCMD can hang */
+	if (USB_EP_GET_IDX(ep_data->cfg.addr) > 0 && ep_data->cfg.stat.halted) {
+		udc_dwc3_depcmd_clear_stall(dev, ep_data);
 	}
 
 	udc_dwc3_depcmd_ep_config(dev, ep_data);
@@ -2014,7 +2029,8 @@ static int udc_dwc3_ep_clear_halt(const struct device *const dev,
 		return 0;
 	}
 
-	udc_dwc3_depcmd_clear_stall(dev, ep_data, UDC_DWC3_DEPCMD_HIPRI_FORCERM);
+	/* ClearPendIN only at SS; HIPRI/bit11 at HS hangs ClearStall (cmd 0x805) */
+	udc_dwc3_depcmd_clear_stall(dev, ep_data);
 	ep_data->cfg.stat.halted = false;
 
 	/* Resume halted previously transfers */

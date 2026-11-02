@@ -2078,6 +2078,65 @@ static enum udc_bus_speed udc_dwc3_device_speed(const struct device *const dev)
 	return 0;
 }
 
+static int udc_dwc3_host_wakeup(const struct device *const dev)
+{
+	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
+	uint32_t reg;
+	uint32_t link_state;
+	int retries;
+
+	/*
+	 * Match U-Boot dwc3_gadget_wakeup(): remote wakeup only from
+	 * Early Suspend (RX_DET) or Suspend (U3), via Recovery (0x8).
+	 */
+	reg = sys_read32(base + UDC_DWC3_DSTS);
+	if ((reg & UDC_DWC3_DSTS_CONNECTSPD_MASK) == UDC_DWC3_DSTS_CONNECTSPD_SS) {
+		LOG_DBG("no wakeup on SuperSpeed");
+		return -ENOTSUP;
+	}
+
+	link_state = reg & UDC_DWC3_DSTS_USBLNKST_MASK;
+	switch (link_state) {
+	case UDC_DWC3_DSTS_USBLNKST_USB2_EARLY_SUSPEND:
+	case UDC_DWC3_DSTS_USBLNKST_USB2_SUSPEND_STATE:
+		break;
+	default:
+		LOG_DBG("can't wakeup from link state 0x%x", link_state);
+		return -EAGAIN;
+	}
+
+	retries = 10000;
+	while (--retries) {
+		reg = sys_read32(base + UDC_DWC3_DSTS);
+		if (!(reg & UDC_DWC3_DSTS_DCNRD)) {
+			break;
+		}
+		k_busy_wait(5);
+	}
+	if (retries <= 0) {
+		return -ETIMEDOUT;
+	}
+
+	reg = sys_read32(base + UDC_DWC3_DCTL);
+	reg &= ~UDC_DWC3_DCTL_ULSTCHNGREQ_MASK;
+	/* Recovery / remote-wakeup request (same encoding as U-Boot RECOV) */
+	reg |= UDC_DWC3_DCTL_ULSTCHNGREQ_REMOTEWAKEUP;
+	sys_write32(reg, base + UDC_DWC3_DCTL);
+
+	retries = 1000;
+	while (retries--) {
+		reg = sys_read32(base + UDC_DWC3_DSTS);
+		if ((reg & UDC_DWC3_DSTS_USBLNKST_MASK) ==
+		    UDC_DWC3_DSTS_USBLNKST_USB2_ON_STATE) {
+			return 0;
+		}
+		k_busy_wait(1);
+	}
+
+	LOG_ERR("failed to send remote wakeup");
+	return -EIO;
+}
+
 static int udc_dwc3_run_stop(const struct device *const dev, const bool is_on)
 {
 	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
@@ -2266,6 +2325,7 @@ static const struct udc_api udc_dwc3_api = {
 	.disable = udc_dwc3_disable,
 	.shutdown = udc_dwc3_shutdown,
 	.set_address = udc_dwc3_set_address_no_op,
+	.host_wakeup = udc_dwc3_host_wakeup,
 	.ep_enable = udc_dwc3_ep_enable,
 	.ep_disable = udc_dwc3_ep_disable,
 	.ep_set_halt = udc_dwc3_ep_set_halt,
@@ -2332,7 +2392,7 @@ static int udc_dwc3_driver_preinit(const struct device *const dev)
 	k_mutex_init(&priv->cmd_mutex);
 	k_work_init(&priv->event_work, udc_dwc3_event_worker);
 
-	data->caps.rwup = false;
+	data->caps.rwup = true;
 	data->caps.addr_before_status = true;
 
 	switch (cfg->maximum_speed_idx) {

@@ -235,6 +235,9 @@ LOG_MODULE_REGISTER(dwc3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define UDC_DWC3_GCTL_U2RSTECN					BIT(16)
 #define UDC_DWC3_GCTL_FRMSCLDWN_MASK				GENMASK(15, 14)
 #define UDC_DWC3_GCTL_PRTCAPDIR_MASK				GENMASK(13, 12)
+#define UDC_DWC3_GCTL_PRTCAP_HOST				1
+#define UDC_DWC3_GCTL_PRTCAP_DEVICE				2
+#define UDC_DWC3_GCTL_PRTCAP_OTG				3
 #define UDC_DWC3_GCTL_CORESOFTRESET				BIT(11)
 #define UDC_DWC3_GCTL_DEBUGATTACH				BIT(8)
 #define UDC_DWC3_GCTL_RAMCLKSEL_MASK				GENMASK(7, 6)
@@ -1256,7 +1259,13 @@ static void udc_dwc3_on_soft_reset(const struct device *const dev)
 	LOG_INF("Event buffer size is %u bytes", sys_read32(base + UDC_DWC3_GEVNTSIZ(0)));
 	sys_write32(0, base + UDC_DWC3_GEVNTCOUNT(0));
 
-	/* Letting GCTL unchanged */
+	/* Force device mode (U-Boot dwc3_set_mode(PRTCAP_DEVICE)) */
+	reg = sys_read32(base + UDC_DWC3_GCTL);
+	reg &= ~UDC_DWC3_GCTL_PRTCAPDIR_MASK;
+	reg |= FIELD_PREP(UDC_DWC3_GCTL_PRTCAPDIR_MASK, UDC_DWC3_GCTL_PRTCAP_DEVICE);
+	sys_write32(reg, base + UDC_DWC3_GCTL);
+	LOG_WRN("GCTL=0x%08x (want PRTCAP=DEVICE, readback)",
+		sys_read32(base + UDC_DWC3_GCTL));
 
 	reg = sys_read32(base + UDC_DWC3_GUCTL2);
 	reg |= UDC_DWC3_GUCTL2_RST_ACTBITLATER;

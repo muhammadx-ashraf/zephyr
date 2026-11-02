@@ -633,11 +633,15 @@ struct udc_dwc3_vendor_quirks_api {
 #define DEV_CFG(dev) ((const struct udc_dwc3_config *)(dev->config))
 #define DEV_DATA(dev) ((struct udc_dwc3_data *)udc_get_private(dev))
 
-/* Default: no SoC quirks (SoC overlays replace this) */
+#if defined(CONFIG_SOC_AGILEX5)
+#include "udc_dwc3_agilex5.h"
+#else
+/* Default: no SoC quirks */
 const struct udc_dwc3_vendor_quirks_api udc_dwc3_vendor_quirks;
 #define UDC_DWC3_QUIRK_DEFINE(n)						\
 	static uint32_t udc_dwc3_quirk_config_##n;				\
 	static uint32_t udc_dwc3_quirk_data_##n;
+#endif
 
 /* Wrapper functions that fallback to returning 0 if no quirk is needed */
 #define UDC_DWC3_QUIRK_FUNC_DEFINE(fn)						\

@@ -620,11 +620,17 @@ struct udc_dwc3_vendor_quirks_api {
 #define UDC_DWC3_QUIRK_CFG(dev)  (((const struct udc_dwc3_config *)(dev->config))->quirk_config)
 #define UDC_DWC3_QUIRK_DATA(dev) (((const struct udc_dwc3_config *)(dev->config))->quirk_data)
 
-#if DT_HAS_COMPAT_STATUS_OKAY(snps_dwc3 /* <- replace with your more specific compatible */)
-#include "udc_dwc3_qemu.h"
-#endif
+/* Required by DEVICE_MMIO_NAMED_* before SoC quirk headers */
+#define DEV_CFG(dev) ((const struct udc_dwc3_config *)(dev->config))
+#define DEV_DATA(dev) ((struct udc_dwc3_data *)udc_get_private(dev))
 
-/* Wrapper functions that fallback to returning 0 if no quirk is needed */
+/* Default: no SoC quirks (SoC overlays replace this) */
+const struct udc_dwc3_vendor_quirks_api udc_dwc3_vendor_quirks;
+#define UDC_DWC3_QUIRK_DEFINE(n)						\
+	static uint32_t udc_dwc3_quirk_config_##n;				\
+	static uint32_t udc_dwc3_quirk_data_##n;
+
+/* Wrapper functions/* Wrapper functions that fallback to returning 0 if no quirk is needed */
 #define UDC_DWC3_QUIRK_FUNC_DEFINE(fn)						\
 	static inline int udc_dwc3_quirk_##fn(const struct device *const dev)	\
 	{									\
@@ -640,9 +646,6 @@ UDC_DWC3_QUIRK_FUNC_DEFINE(init);
 UDC_DWC3_QUIRK_FUNC_DEFINE(enable);
 UDC_DWC3_QUIRK_FUNC_DEFINE(disable);
 UDC_DWC3_QUIRK_FUNC_DEFINE(shutdown);
-
-#define DEV_CFG(dev) ((const struct udc_dwc3_config *)(dev->config))
-#define DEV_DATA(dev) ((struct udc_dwc3_data *)udc_get_private(dev))
 
 static int udc_dwc3_set_address(const struct device *const dev, const uint8_t addr);
 static int udc_dwc3_ep_disable(const struct device *const dev, struct udc_ep_config *const ep_cfg);

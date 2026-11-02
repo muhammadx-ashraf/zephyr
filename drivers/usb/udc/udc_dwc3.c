@@ -1451,7 +1451,7 @@ static void udc_dwc3_on_ctrl_out(const struct device *const dev)
 	struct net_buf *buf;
 
 	if (trb_trbctl == UDC_DWC3_TRB_CTRL_TRBCTL_CONTROL_SETUP) {
-		struct usb_setup_packet *setup_packet;
+		struct usb_setup_packet setup_copy;
 
 		buf = udc_buf_peek(&ep_data->cfg);
 		if (buf == NULL) {
@@ -1459,30 +1459,45 @@ static void udc_dwc3_on_ctrl_out(const struct device *const dev)
 			return;
 		}
 
-		setup_packet = (void *)buf->data;
-
 		/* Update the size to the setup packet size */
-		if (buf->size < sizeof(*setup_packet)) {
+		if (buf->size < sizeof(setup_copy)) {
 			LOG_ERR("Invalid size for setup packet buffer: %u", buf->size);
 			udc_submit_ep_event(dev, buf, -ENOBUFS);
 			return;
 		}
 
-		buf->len = 0;
-		priv->three_stage = (sys_le16_to_cpu(setup_packet->wLength) != 0);
-
-		/* Latency optimization: set the address immediately to be able to be able
-		 * to ACK/NAK the first packets from the host with the new address,
-		 * otherwise the host issue a reset.
+		/*
+		 * Copy out of the DMA buffer first. udc_setup_received() does
+		 * net_buf_add_mem(buf, setup, 8); passing buf->data would be an
+		 * overlapping memcpy and can corrupt the SETUP packet.
 		 */
-		if (setup_packet->bmRequestType == USB_REQTYPE_TYPE_STANDARD &&
-		    setup_packet->bRequest == USB_SREQ_SET_ADDRESS) {
-			udc_dwc3_set_address(dev, sys_le16_to_cpu(setup_packet->wValue));
+		memcpy(&setup_copy, buf->data, sizeof(setup_copy));
+
+		priv->three_stage = (sys_le16_to_cpu(setup_copy.wLength) != 0);
+		memcpy(((struct udc_data *)dev->data)->setup, &setup_copy, sizeof(setup_copy));
+
+		/* Latency optimization: set the address immediately so the
+		 * host can address packets before status stage completes.
+		 */
+		if (setup_copy.bmRequestType == USB_REQTYPE_TYPE_STANDARD &&
+		    setup_copy.bRequest == USB_SREQ_SET_ADDRESS) {
+			udc_dwc3_set_address(dev, sys_le16_to_cpu(setup_copy.wValue));
 		}
 
-		LOG_HEXDUMP_DBG(setup_packet, sizeof(*setup_packet), "Submitting SETUP");
+		LOG_WRN("SETUP req=0x%02x wValue=0x%04x wIndex=0x%04x wLength=%u",
+			setup_copy.bRequest, sys_le16_to_cpu(setup_copy.wValue),
+			sys_le16_to_cpu(setup_copy.wIndex),
+			sys_le16_to_cpu(setup_copy.wLength));
+		/*
+		 * SETUP phase is done. Clear expected bits so a sticky SETUP
+		 * flag cannot outrank DATA when the stack enqueues the reply.
+		 */
 		atomic_set(&priv->expected_xfer, 0);
-		udc_setup_received(dev, setup_packet);
+		/*
+		 * udc_setup_received() takes ownership of the SETUP net_buf and
+		 * may free it on another CPU (SMP). Do not touch buf after this.
+		 */
+		udc_setup_received(dev, &setup_copy);
 		memset((void *)&ep_data->trb_buf[0], 0, sizeof(ep_data->trb_buf[0]));
 		udc_ep_set_busy(&ep_data->cfg, false);
 		udc_dwc3_ctrl_next(dev);

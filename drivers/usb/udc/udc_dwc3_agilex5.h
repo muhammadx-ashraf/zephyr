@@ -213,6 +213,8 @@ static int udc_dwc3_agilex5_init(const struct device *const dev)
 
 const struct udc_dwc3_vendor_quirks_api udc_dwc3_vendor_quirks = {
 	.init = udc_dwc3_agilex5_init,
+	/* RSTMGR USB1 pulse already reset the core; a second soft-reset breaks the clock. */
+	.skip_core_soft_reset = true,
 };
 
 #define UDC_DWC3_QUIRK_DEFINE(n)						\

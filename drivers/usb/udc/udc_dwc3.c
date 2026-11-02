@@ -623,6 +623,12 @@ struct udc_dwc3_vendor_quirks_api {
 	int (*enable)(const struct device *const dev);
 	int (*disable)(const struct device *const dev);
 	int (*shutdown)(const struct device *const dev);
+	/*
+	 * When true, skip GCTL CORESOFTRESET and USB2/USB3 PHY soft-reset in
+	 * udc_dwc3_init(). Use when platform glue (e.g. RSTMGR) already reset
+	 * the core; a second soft-reset can break the PHY/ref clock.
+	 */
+	bool skip_core_soft_reset;
 };
 
 /* Helper for accessing vendor quirks */
@@ -2378,18 +2384,24 @@ static int udc_dwc3_init(const struct device *const dev)
 		return ret;
 	}
 
-	/* Issue a soft reset to the core and USB2 and USB3 PHY */
-	sys_set_bits(base + UDC_DWC3_GCTL, UDC_DWC3_GCTL_CORESOFTRESET);
-	sys_set_bits(base + UDC_DWC3_GUSB3PIPECTL, UDC_DWC3_GUSB3PIPECTL_PHYSOFTRST);
-	sys_set_bits(base + UDC_DWC3_GUSB2PHYCFG, UDC_DWC3_GUSB2PHYCFG_PHYSOFTRST);
-	k_sleep(K_USEC(100));
+	if (!udc_dwc3_vendor_quirks.skip_core_soft_reset) {
+		/* Issue a soft reset to the core and USB2 and USB3 PHY */
+		sys_set_bits(base + UDC_DWC3_GCTL, UDC_DWC3_GCTL_CORESOFTRESET);
+		sys_set_bits(base + UDC_DWC3_GUSB3PIPECTL, UDC_DWC3_GUSB3PIPECTL_PHYSOFTRST);
+		sys_set_bits(base + UDC_DWC3_GUSB2PHYCFG, UDC_DWC3_GUSB2PHYCFG_PHYSOFTRST);
+		k_sleep(K_USEC(100));
 
-	/* Teriminate the reset of the USB2 and USB3 PHY first */
-	sys_clear_bits(base + UDC_DWC3_GUSB3PIPECTL, UDC_DWC3_GUSB3PIPECTL_PHYSOFTRST);
-	sys_clear_bits(base + UDC_DWC3_GUSB2PHYCFG, UDC_DWC3_GUSB2PHYCFG_PHYSOFTRST);
+		/* Teriminate the reset of the USB2 and USB3 PHY first */
+		sys_clear_bits(base + UDC_DWC3_GUSB3PIPECTL, UDC_DWC3_GUSB3PIPECTL_PHYSOFTRST);
+		sys_clear_bits(base + UDC_DWC3_GUSB2PHYCFG, UDC_DWC3_GUSB2PHYCFG_PHYSOFTRST);
 
-	/* Teriminate the reset of the DWC3 core after it */
-	sys_clear_bits(base + UDC_DWC3_GCTL, UDC_DWC3_GCTL_CORESOFTRESET);
+		/* Teriminate the reset of the DWC3 core after it */
+		sys_clear_bits(base + UDC_DWC3_GCTL, UDC_DWC3_GCTL_CORESOFTRESET);
+	} else {
+		LOG_DBG("skip CORESOFTRESET/PHY soft-reset (quirk); GCTL=0x%08x GUCTL=0x%08x",
+			sys_read32(base + UDC_DWC3_GCTL),
+			sys_read32(base + UDC_DWC3_GUCTL));
+	}
 
 	/* The USB core was reset, configure it as documented */
 	udc_dwc3_on_soft_reset(dev);

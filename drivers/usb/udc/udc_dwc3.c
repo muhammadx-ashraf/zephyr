@@ -639,7 +639,7 @@ const struct udc_dwc3_vendor_quirks_api udc_dwc3_vendor_quirks;
 	static uint32_t udc_dwc3_quirk_config_##n;				\
 	static uint32_t udc_dwc3_quirk_data_##n;
 
-/* Wrapper functions/* Wrapper functions that fallback to returning 0 if no quirk is needed */
+/* Wrapper functions that fallback to returning 0 if no quirk is needed */
 #define UDC_DWC3_QUIRK_FUNC_DEFINE(fn)						\
 	static inline int udc_dwc3_quirk_##fn(const struct device *const dev)	\
 	{									\
@@ -1408,20 +1408,23 @@ static void udc_dwc3_on_set_config_or_interface(const struct device *const dev)
 
 	for (int i = 1; i < cfg->num_in_eps; i++) {
 		if (udc_ep_is_busy(&cfg->ep_data_in[i].cfg)) {
-			udc_dwc3_depcmd_end_xfer(dev, &cfg->ep_data_in[i], 0);
+			udc_dwc3_depcmd_end_xfer(dev, &cfg->ep_data_in[i],
+						 UDC_DWC3_DEPCMD_HIPRI_FORCERM);
 		}
 	}
 	for (int i = 1; i < cfg->num_out_eps; i++) {
 		if (udc_ep_is_busy(&cfg->ep_data_out[i].cfg)) {
-			udc_dwc3_depcmd_end_xfer(dev, &cfg->ep_data_out[i], 0);
+			udc_dwc3_depcmd_end_xfer(dev, &cfg->ep_data_out[i],
+						 UDC_DWC3_DEPCMD_HIPRI_FORCERM);
 		}
 	}
 
-	/* To trigger a reconfiguration of the TX FIFO */
-	udc_dwc3_depcmd_end_xfer(dev, &cfg->ep_data_in[0], UDC_DWC3_DEPCMD_HIPRI_FORCERM);
-	udc_dwc3_depcmd_ep_config(dev, &cfg->ep_data_in[0]);
-
-	/* Re-initialize resources IDs for non-control endpoints */
+	/*
+	 * Do NOT EndXfer/reconfig EP0 here. On DWC_usb31 (Agilex5) that hangs
+	 * CMDACT for ~1s (command expired), races the control STATUS/SETUP
+	 * re-arm, and has led to memory corruption after SET_CONFIGURATION.
+	 * Only refresh non-control resource IDs.
+	 */
 	udc_dwc3_depcmd_start_config(dev, false);
 }
 

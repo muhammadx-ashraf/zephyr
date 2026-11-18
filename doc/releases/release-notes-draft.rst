@@ -249,6 +249,13 @@ Libraries / Subsystems
     execution, SCSI :ref:`disk_access <disk_access_api>` volumes, and generic partition
     table parsing on block devices.
 
+* USB host
+
+  * :ref:`uhc_api` optional HCD lifecycle hooks (enumeration, endpoint programming, and
+    disconnect cleanup) with public wrappers; see the migration guide for
+    :c:struct:`usb_device` field renames.
+  * Experimental USB host Mass Storage class support with Bulk-Only Transport.
+
 * Utilities
 
   * :c:func:`utf8_is_valid` checks a given number of bytes for well-formed UTF-8

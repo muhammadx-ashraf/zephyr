@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+description: Intel SoC FPGA DesignWare USB 2.0 OTG controller
+
+compatible: "intel,socfpga-dwc2"
+
+include: ["snps,dwc2.yaml", "reset-device.yaml"]
+
+properties:
+  resets:
+    required: true

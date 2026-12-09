@@ -378,7 +378,14 @@ int xhci_address_device_initial_udev(struct uhc_dwc3_data *priv, struct xhci_dev
 	}
 
 	slot_in->dev_info = dev_info;
-	slot_in->dev_info2 = XHCI_SLOT_ROOT_HUB_PORT(xhci_device_root_hub_port(udev));
+	/*
+	 * Use the port that bus_reset actually toggled (may be the USB2
+	 * companion), not usbh's hardcoded root hub_port=1.
+	 */
+	slot_in->dev_info2 = XHCI_SLOT_ROOT_HUB_PORT(port != 0U ? port : 1U);
+	if (udev->hub == NULL && port != 0U) {
+		udev->hub_port = port;
+	}
 
 	ep0 = (struct xhci_ep_ctx *)(inp + xhci_input_ctx_ep0_offset(priv->ctx_bytes));
 

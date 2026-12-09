@@ -18,3 +18,6 @@ zephyr_library_sources_ifdef(CONFIG_UHC_DWC3
   uhc_dwc3.c dwc3_host.c dwc3_xilinx.c xhci_hcd.c xhci_port.c xhci_cmd.c xhci_ep0.c
   xhci_event.c xhci_ring.c xhci_bulk.c xhci_dwc3_bulk.c xhci_slot.c
 )
+if(CONFIG_UHC_DWC3 AND CONFIG_SOC_AGILEX5)
+  zephyr_library_sources(dwc3_intel_socfpga.c)
+endif()

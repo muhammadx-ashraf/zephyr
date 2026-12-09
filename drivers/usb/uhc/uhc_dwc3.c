@@ -476,6 +476,14 @@ static int uhc_dwc3_ep0_enqueue(const struct device *dev, struct uhc_transfer *c
 	bool dir_in = (setup->bmRequestType & 0x80) != 0;
 
 	xhci_ep0_ring_sync_from_hw(priv, slot);
+	if (xhci_ep0_align_hw_dequeue(priv, slot) != 0) {
+		LOG_WRN("EP0 HW dequeue align failed "
+			"(bmReqType=0x%02x bReq=0x%02x) — abort enqueue",
+			setup->bmRequestType, setup->bRequest);
+		xfer->err = -EIO;
+		uhc_xfer_return(dev, xfer, xfer->err);
+		return 0;
+	}
 
 	if (!xhci_ep0_ring_verify_dequeue_matches_sw(priv, slot)) {
 		LOG_WRN("EP0 HW/SW dequeue mismatch before TD "
@@ -504,6 +512,7 @@ static int uhc_dwc3_ep0_enqueue(const struct device *dev, struct uhc_transfer *c
 		uint16_t mps = slot->ep0_max_packet;
 		uint32_t td_sz;
 		uint32_t trt;
+		uint32_t setup_chain = XHCI_TRB_CHAIN;
 
 		if (mps == 0U) {
 			mps = 64U;
@@ -515,11 +524,15 @@ static int uhc_dwc3_ep0_enqueue(const struct device *dev, struct uhc_transfer *c
 			trt = dir_in ? XHCI_TRB_TRT_IN : XHCI_TRB_TRT_OUT;
 		}
 
-		trb_setup->status |= XHCI_TRB_TD_SIZE(td_sz);
+		if (IS_ENABLED(CONFIG_SOC_AGILEX5)) {
+			setup_chain = 0U;
+		} else {
+			trb_setup->status |= XHCI_TRB_TD_SIZE(td_sz);
+		}
 
 		/* xHCI §4.11.2 / xHCI: CHAIN on every TRB except the last (IOC). */
 		trb_setup->control = XHCI_TRB_TYPE(XHCI_TRB_SETUP) | XHCI_TRB_IDT |
-				     XHCI_TRB_TRT(trt) | XHCI_TRB_CHAIN |
+				     XHCI_TRB_TRT(trt) | setup_chain |
 				     (pcs_setup ? XHCI_TRB_CYCLE : 0);
 
 		UHC_DWC3_DBG("ep0 ctrl ep=0x%02x type=0x%02x req=0x%02x wVal=0x%04x "
@@ -536,6 +549,7 @@ static int uhc_dwc3_ep0_enqueue(const struct device *dev, struct uhc_transfer *c
 	if (has_data && xfer->buf) {
 		unsigned int pcs_data;
 		uint64_t buf_phys = xhci_dma_addr(xfer->buf->data);
+		uint32_t data_chain = IS_ENABLED(CONFIG_SOC_AGILEX5) ? 0U : XHCI_TRB_CHAIN;
 
 		trb_data = xhci_ring_enqueue(ring, &pcs_data);
 		trb_data->param_lo = (uint32_t)buf_phys;
@@ -543,7 +557,7 @@ static int uhc_dwc3_ep0_enqueue(const struct device *dev, struct uhc_transfer *c
 		trb_data->status =
 			XHCI_TRB_LEN(wLength) | XHCI_TRB_TD_SIZE(0) | XHCI_TRB_INTR_TARGET(0);
 		trb_data->control = XHCI_TRB_TYPE(XHCI_TRB_DATA) | (dir_in ? XHCI_TRB_DIR_IN : 0) |
-				    XHCI_TRB_CHAIN | (pcs_data ? XHCI_TRB_CYCLE : 0);
+				    data_chain | (pcs_data ? XHCI_TRB_CYCLE : 0);
 
 		xhci_ring_td_link_chain_continue(ring);
 	}

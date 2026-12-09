@@ -16,6 +16,7 @@
 
 #include "dwc3_host.h"
 #include "dwc3_xilinx.h"
+#include "dwc3_intel_socfpga.h"
 #include "dwc3_regs.h"
 #include "xhci_hw.h"
 
@@ -71,6 +72,25 @@ int dwc3_host_burst_init(const struct device *dev)
 	const struct uhc_dwc3_config *cfg = dev->config;
 	mm_reg_t base = uhc_dwc3_core_mmio(dev);
 	mm_reg_t usb2_wrapper = uhc_dwc3_usb2_wrapper_mmio(dev);
+
+	UHC_DWC3_DBG("DWC3: BURST host init, base 0x%lx", (unsigned long)base);
+
+#ifdef CONFIG_SOC_AGILEX5
+
+	int ret = dwc3_intel_socfpga_pre_host(dev);
+
+	if (ret != 0) {
+		return ret;
+	}
+
+	ret = dwc3_intel_socfpga_host_core_init(dev);
+
+	if (ret != 0) {
+		return ret;
+	}
+
+#else
+
 	uint32_t reg;
 	uint8_t caplength;
 	mm_reg_t op_temp;
@@ -120,6 +140,8 @@ int dwc3_host_burst_init(const struct device *dev)
 	reg = dwc3_readl(base, DWC3_OCTL);
 	reg &= ~DWC3_OCTL_PERIMODE;
 	dwc3_writel(base, DWC3_OCTL, reg);
+
+#endif
 
 	UHC_DWC3_DBG("DWC3: host mode init done (GCTL=0x%08x)", dwc3_readl(base, DWC3_GCTL));
 

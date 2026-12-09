@@ -438,6 +438,19 @@
 		resets = <&reset RSTMGR_DMA_RSTLINE>;
 	};
 
+	usb31: usb31@11000000 {
+		compatible = "snps,dwc3";
+		reg = <0x11000000 0x100000>;
+		reg-names = "core";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 94 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		/* Required on Agilex5 (same as Linux altr,agilex5-dwc3). */
+		snps,dis-u2-susphy-quirk;
+		snps,dis-u3-susphy-quirk;
+		zephyr,maximum-speed = "high-speed";
+		status = "disabled";
+	};
+
 	gic: interrupt-controller@1d000000 {
 		compatible = "arm,gic-v3", "arm,gic";
 		reg = <0x1d000000 0x10000>, /* GICD */

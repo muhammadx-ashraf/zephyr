@@ -361,9 +361,52 @@ enum uhc_event_type xhci_connect_event_capped(const struct uhc_dwc3_data *priv, 
 	return ev;
 }
 
+/* Companion-port CSC can clear CCS for tens of ms during configure. */
+#define XHCI_DISC_DEBOUNCE_MS 80U
+
+void xhci_disc_debounce_work_handler(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	struct uhc_dwc3_data *priv =
+		CONTAINER_OF(dwork, struct uhc_dwc3_data, disc_debounce_work);
+	atomic_val_t mask = atomic_set(&priv->disc_pending_mask, 0);
+	uint8_t port_id;
+
+	for (port_id = 1U; port_id <= XHCI_MAX_ROOT_PORTS; port_id++) {
+		const uint32_t poff =
+			XHCI_OP_PORTSC_BASE + (port_id - 1U) * XHCI_PORT_REGS_STRIDE;
+		uint32_t portsc;
+
+		if ((mask & BIT(port_id)) == 0) {
+			continue;
+		}
+
+		if ((uint32_t)port_id > priv->max_ports) {
+			continue;
+		}
+
+		portsc = xhci_readl(priv->op_base, poff);
+		if ((portsc & XHCI_PORTSC_CCS) != 0U) {
+			LOG_DBG("xHCI: suppress transient disconnect port %u (CCS set again)",
+				port_id);
+			continue;
+		}
+
+		if (dwc3_root_port_valid(priv, port_id)) {
+			priv->root_ports[port_id].connect_submitted = false;
+		}
+		LOG_INF("xHCI: device disconnected port %u", port_id);
+		(void)uhc_submit_event_port(priv->dev, UHC_EVT_DEV_REMOVED, 0, port_id);
+	}
+}
+
 static void xhci_root_port_csc_notify(struct uhc_dwc3_data *priv, uint8_t port_id, uint32_t portsc)
 {
 	if (portsc & XHCI_PORTSC_CCS) {
+		if (port_id <= XHCI_MAX_ROOT_PORTS) {
+			(void)atomic_and(&priv->disc_pending_mask, ~BIT(port_id));
+		}
+
 		if (dwc3_root_port_valid(priv, port_id) &&
 		    priv->root_ports[port_id].connect_submitted) {
 			LOG_INF("xHCI: duplicate connect on port %u suppressed", port_id);
@@ -381,11 +424,18 @@ static void xhci_root_port_csc_notify(struct uhc_dwc3_data *priv, uint8_t port_i
 		return;
 	}
 
-	if (dwc3_root_port_valid(priv, port_id)) {
-		priv->root_ports[port_id].connect_submitted = false;
+	/*
+	 * Defer DEV_REMOVED: Agilex5 USB2 companion often drops CCS briefly
+	 * during Address Device / SET_CONFIGURATION (~tens of ms).
+	 */
+	if (port_id > XHCI_MAX_ROOT_PORTS) {
+		return;
 	}
-	LOG_INF("xHCI: device disconnected port %u", port_id);
-	(void)uhc_submit_event_port(priv->dev, UHC_EVT_DEV_REMOVED, 0, port_id);
+
+	(void)atomic_or(&priv->disc_pending_mask, BIT(port_id));
+	(void)k_work_reschedule(&priv->disc_debounce_work, K_MSEC(XHCI_DISC_DEBOUNCE_MS));
+	LOG_DBG("xHCI: disconnect port %u pending (%u ms debounce)", port_id,
+		(unsigned int)XHCI_DISC_DEBOUNCE_MS);
 }
 
 void xhci_handle_event(struct uhc_dwc3_data *priv, struct xhci_trb *evt)
@@ -603,10 +653,9 @@ void xhci_handle_event(struct uhc_dwc3_data *priv, struct xhci_trb *evt)
 				     slot->bulk_xfer_length[ep_id_evt]);
 			if (br != 0) {
 				if (cc == XHCI_COMP_STALL_ERROR) {
-					LOG_WRN("xHCI: bulk endpoint STALL (COMP=%u STALL_ERROR) "
-						"DCI=%u "
-						"residual=%u — protocol STALL; host "
-						"CLEAR_FEATURE(ENDPOINT_HALT)",
+					/* BOT often recovers with CLEAR_FEATURE(ENDPOINT_HALT). */
+					LOG_DBG("xHCI: bulk endpoint STALL (COMP=%u) DCI=%u "
+						"residual=%u",
 						(unsigned int)cc, (unsigned int)ep_id_evt,
 						slot->bulk_xfer_length[ep_id_evt]);
 				} else {

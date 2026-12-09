@@ -31,8 +31,9 @@ config SCSI_SYNC_CACHE_RETRY_COUNT
 	default 5
 	help
 	  Number of times to retry SCSI SYNCHRONIZE CACHE (10) when the device
-	  returns CHECK CONDITION or a transport I/O error that is not a
-	  non-fatal synchronization sense (see scsi_synchronize_cache_10).
+	  returns a retryable transport I/O error. Unsupported opcodes,
+	  non-fatal sense, and exhausted -EIO/-EPIPE retries are treated as a
+	  successful no-op (see scsi_synchronize_cache_10).
 
 config SCSI_SYNC_CACHE_RETRY_DELAY_MS
 	int "Delay between SYNCHRONIZE CACHE retries (ms)"

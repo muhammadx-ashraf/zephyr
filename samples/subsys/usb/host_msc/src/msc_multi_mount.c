@@ -322,6 +322,14 @@ static int cmd_msc_write(const struct shell *sh, size_t argc, char **argv)
 		k_msleep(50 * (pass + 1));
 	}
 
+	if (err != 0) {
+		/*
+		 * Some sticks protocol-STALL CSW on write then recover; FatFs may
+		 * still report sync -EIO while the file data is on media.
+		 */
+		shell_warn(sh, "msc write: sync returned %d (retrying close)", err);
+	}
+
 	err = fs_close(&file);
 	if (err != 0) {
 		shell_warn(sh, "msc write: close failed: %d — data may still be readable", err);

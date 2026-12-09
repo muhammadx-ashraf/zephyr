@@ -307,40 +307,46 @@ ZTEST(scsi_core, test_sync_cache_opcode_unsupported)
 	zassert_equal(1U, mock_sync_cache_calls);
 }
 
-ZTEST(scsi_core, test_sync_cache_repeat_issues_command)
+ZTEST(scsi_core, test_sync_cache_repeat_skips_after_unsupported)
 {
 	mock_sync_cache_calls = 0U;
 	mock_setup(&g_mock, 0xEEU);
 
 	zassert_ok(scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_true(g_mock.sdev.no_sync_cache);
 	zassert_ok(scsi_synchronize_cache_10(&g_mock.sdev));
-	zassert_equal(2U, mock_sync_cache_calls);
+	zassert_equal(1U, mock_sync_cache_calls);
 }
 
-ZTEST(scsi_core, test_sync_cache_asc24_fails)
+ZTEST(scsi_core, test_sync_cache_asc24_soft_ok)
 {
 	mock_sync_cache_calls = 0U;
 	mock_setup(&g_mock, 0x24U);
 
-	zassert_equal(-ENOTSUP, scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_ok(scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_true(g_mock.sdev.no_sync_cache);
+	zassert_equal(1U, mock_sync_cache_calls);
 }
 
-ZTEST(scsi_core, test_sync_cache_asc26_fails)
+ZTEST(scsi_core, test_sync_cache_asc26_soft_ok)
 {
 	mock_setup(&g_mock, 0x26U);
-	zassert_equal(-ENOTSUP, scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_ok(scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_true(g_mock.sdev.no_sync_cache);
 }
 
-ZTEST(scsi_core, test_sync_cache_generic_illegal_fails)
+ZTEST(scsi_core, test_sync_cache_generic_illegal_soft_ok)
 {
 	mock_setup(&g_mock, 0xCCU);
-	zassert_equal(-ENOTSUP, scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_ok(scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_true(g_mock.sdev.no_sync_cache);
 }
 
-ZTEST(scsi_core, test_sync_cache_no_sense_fails)
+ZTEST(scsi_core, test_sync_cache_no_sense_soft_ok)
 {
 	mock_setup(&g_mock, 0x00U);
-	zassert_equal(-EIO, scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_ok(scsi_synchronize_cache_10(&g_mock.sdev));
+	zassert_true(g_mock.sdev.no_sync_cache);
 }
 
 ZTEST(scsi_core, test_sync_cache_medium_error)

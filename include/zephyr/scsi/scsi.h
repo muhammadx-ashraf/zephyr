@@ -73,6 +73,12 @@ struct scsi_device {
 	bool write_protected;
 	/** Use READ/WRITE(16) when block count exceeds 32-bit LBA range */
 	bool use_16byte_cmds;
+	/**
+	 * Skip SYNCHRONIZE CACHE(10) after the LUN reported the command as
+	 * unsupported or after transport I/O errors exhausted retries (common
+	 * on USB MSC). FatFs still issues CTRL_SYNC after writes/unlinks.
+	 */
+	bool no_sync_cache;
 	/** Current device state */
 	enum scsi_device_state state;
 	/** Serializes command execution on this LUN */
@@ -357,15 +363,17 @@ int scsi_start_stop_unit(struct scsi_device *sdev, bool start);
  *
  * After CHECK CONDITION, valid sense for ASC @c 0x3a (medium not present) or an
  * unsupported command operation code (@ref scsi_sense_opcode_unsupported) is
- * treated as non-fatal for filesystem flush. Success does not imply that cached
- * writes reached non-volatile media.
+ * treated as non-fatal for filesystem flush. @c -ENOTSUP and exhausted
+ * transport @c -EIO/@c -EPIPE retries are also treated as a successful no-op
+ * (USB MSC sticks often STALL or reject this opcode) and further syncs on the
+ * LUN are skipped. Success does not imply that cached writes reached
+ * non-volatile media.
  *
  * @param sdev Initialized SCSI device
  *
- * @retval 0 Flush completed or non-fatal synchronization sense
+ * @retval 0 Flush completed or non-fatal / unsupported synchronization
  * @retval -EINVAL Invalid argument
  * @retval -ENODEV Device removed
- * @retval -EIO CHECK CONDITION or transport failure
  * @retval -EAGAIN Device not ready (retryable)
  */
 int scsi_synchronize_cache_10(struct scsi_device *sdev);

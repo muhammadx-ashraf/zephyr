@@ -145,6 +145,12 @@ struct uhc_dwc3_data {
 
 	struct k_mutex evt_mutex;
 	struct k_work event_work;
+	/**
+	 * Delayed DEV_REMOVED: bit N set => port N had CCS clear; confirm after
+	 * debounce (Agilex5 companion CSC glitches during configure).
+	 */
+	atomic_t disc_pending_mask;
+	struct k_work_delayable disc_debounce_work;
 	const struct device *dev;
 
 	uint32_t max_scratchpad;

@@ -98,6 +98,31 @@ static struct fs_mount_t rpmsgfs_mnt = {
 
 #define SHELL_FS "fs"
 
+static uint8_t *fs_shell_buf_alloc(uint8_t *stack_buf, size_t stack_size, size_t *buf_size)
+{
+	*buf_size = stack_size;
+
+#if defined(CONFIG_FILE_SYSTEM_SHELL_IO_BUFFER_SIZE)
+	if (CONFIG_FILE_SYSTEM_SHELL_IO_BUFFER_SIZE > stack_size) {
+		uint8_t *heap_buf = k_malloc(CONFIG_FILE_SYSTEM_SHELL_IO_BUFFER_SIZE);
+
+		if (heap_buf != NULL) {
+			*buf_size = CONFIG_FILE_SYSTEM_SHELL_IO_BUFFER_SIZE;
+			return heap_buf;
+		}
+	}
+#endif
+
+	return stack_buf;
+}
+
+static void fs_shell_buf_free(uint8_t *buf, const uint8_t *stack_buf)
+{
+	if (buf != stack_buf) {
+		k_free(buf);
+	}
+}
+
 /* Maintenance guarantees this begins with '/' and is NUL-terminated. */
 static char cwd[MAX_PATH_LEN] = "/";
 
@@ -303,7 +328,9 @@ static int cmd_cp(const struct shell *sh, size_t argc, char **argv)
 	char path_dst[MAX_PATH_LEN];
 	struct fs_file_t file_src;
 	struct fs_file_t file_dst;
-	uint8_t buf[BUF_CNT];
+	uint8_t stack_buf[BUF_CNT];
+	size_t buf_size;
+	uint8_t *buf = fs_shell_buf_alloc(stack_buf, sizeof(stack_buf), &buf_size);
 	ssize_t buf_len;
 	ssize_t num_written;
 
@@ -316,7 +343,8 @@ static int cmd_cp(const struct shell *sh, size_t argc, char **argv)
 	err = fs_open(&file_src, path_src, FS_O_READ);
 	if (err != 0) {
 		shell_error(sh, "Failed to open %s (%d)", path_src, err);
-		return -EIO;
+		err = -EIO;
+		goto free_buf;
 	}
 
 	err = fs_open(&file_dst, path_dst, FS_O_CREATE | FS_O_TRUNC | FS_O_WRITE);
@@ -327,7 +355,7 @@ static int cmd_cp(const struct shell *sh, size_t argc, char **argv)
 	}
 
 	while (true) {
-		buf_len = fs_read(&file_src, buf, BUF_CNT);
+		buf_len = fs_read(&file_src, buf, buf_size);
 		if (buf_len < 0) {
 			shell_error(sh, "Failed to read %s (%d)", path_src, (int)buf_len);
 			err = -EIO;
@@ -357,6 +385,9 @@ close_src:
 		shell_error(sh, "Failed to close %s", path_src);
 		err = -EIO;
 	}
+
+free_buf:
+	fs_shell_buf_free(buf, stack_buf);
 
 	return err;
 }
@@ -478,7 +509,9 @@ static int cmd_read(const struct shell *sh, size_t argc, char **argv)
 static int cmd_cat(const struct shell *sh, size_t argc, char **argv)
 {
 	char path[MAX_PATH_LEN];
-	uint8_t buf[BUF_CNT];
+	uint8_t stack_buf[BUF_CNT];
+	size_t buf_size;
+	uint8_t *buf = fs_shell_buf_alloc(stack_buf, sizeof(stack_buf), &buf_size);
 	struct fs_dirent dirent;
 	struct fs_file_t file;
 	int err;
@@ -507,7 +540,7 @@ static int cmd_cat(const struct shell *sh, size_t argc, char **argv)
 		}
 
 		while (true) {
-			read = fs_read(&file, buf, sizeof(buf));
+			read = fs_read(&file, buf, buf_size);
 			if (read <= 0) {
 				break;
 			}
@@ -523,6 +556,8 @@ static int cmd_cat(const struct shell *sh, size_t argc, char **argv)
 
 		fs_close(&file);
 	}
+
+	fs_shell_buf_free(buf, stack_buf);
 
 	return 0;
 }
@@ -550,8 +585,10 @@ static int cmd_statvfs(const struct shell *sh, size_t argc, char **argv)
 static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 {
 	char path[MAX_PATH_LEN];
-	uint8_t buf[BUF_CNT];
-	uint8_t buf_len;
+	uint8_t stack_buf[BUF_CNT];
+	size_t buf_size;
+	uint8_t *buf = fs_shell_buf_alloc(stack_buf, sizeof(stack_buf), &buf_size);
+	size_t buf_len;
 	int arg_offset;
 	struct fs_file_t file;
 	off_t offset = -1;
@@ -562,7 +599,8 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	if (!strcmp(argv[2], "-o")) {
 		if (argc < 4) {
 			shell_error(sh, "Missing argument");
-			return -EINVAL;
+			err = -EINVAL;
+			goto free_buf;
 		}
 
 		offset = strtol(argv[3], NULL, 0);
@@ -576,7 +614,8 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	err = fs_open(&file, path, FS_O_CREATE | FS_O_WRITE);
 	if (err != 0) {
 		shell_error(sh, "Failed to open %s (%d)", path, err);
-		return -EIO;
+		err = -EIO;
+		goto free_buf;
 	}
 
 	if (offset < 0) {
@@ -587,19 +626,21 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	if (err != 0) {
 		shell_error(sh, "Failed to seek %s (%d)", path, err);
 		fs_close(&file);
-		return -EIO;
+		err = -EIO;
+		goto free_buf;
 	}
 
 	buf_len = 0U;
 	while (arg_offset < argc) {
-		buf[buf_len++] = strtol(argv[arg_offset++], NULL, 16);
+		buf[buf_len++] = (uint8_t)strtol(argv[arg_offset++], NULL, 16);
 
-		if ((buf_len == BUF_CNT) || (arg_offset == argc)) {
+		if ((buf_len == buf_size) || (arg_offset == argc)) {
 			err = fs_write(&file, buf, buf_len);
 			if (err < 0) {
 				shell_error(sh, "Failed to write %s (%d)", path, err);
 				fs_close(&file);
-				return -EIO;
+				err = -EIO;
+				goto free_buf;
 			}
 
 			buf_len = 0U;
@@ -607,8 +648,12 @@ static int cmd_write(const struct shell *sh, size_t argc, char **argv)
 	}
 
 	fs_close(&file);
+	err = 0;
 
-	return 0;
+free_buf:
+	fs_shell_buf_free(buf, stack_buf);
+
+	return err;
 }
 
 static int cmd_write_text(const struct shell *sh, size_t argc, char **argv)

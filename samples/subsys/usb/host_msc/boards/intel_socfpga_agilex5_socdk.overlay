@@ -1,0 +1,21 @@
+/*
+ * Copyright (C) 2024 Intel Corporation
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Default Agilex5 host_msc overlay: USB3.1 (DWC3/xHCI) on uart0.
+ * For USB 2.0 OTG (DWC2) on uart1:
+ *   west build ... -- -DFILE_SUFFIX=dwc2
+ */
+
+zephyr_uhc0: &usb31 {
+	status = "okay";
+	reg-names = "core";
+	snps,dis-u2-susphy-quirk;
+	snps,dis-u3-susphy-quirk;
+	/*
+	 * Root port 1 is the USB2 companion used for HS enumeration on this
+	 * board; default poll of port 2 leaves PED unset.
+	 */
+	zephyr,maximum-speed = "high-speed";
+	zephyr,usb2-poll-port = <1>;
+};

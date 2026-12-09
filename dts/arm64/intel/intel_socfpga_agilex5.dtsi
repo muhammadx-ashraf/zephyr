@@ -206,6 +206,18 @@
 		status = "disabled";
 	};
 
+	uart1: uart@10c02100 {
+		compatible = "ns16550";
+		reg = <0x10c02100 0x100>;
+		reg-shift = <2>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 109 IRQ_TYPE_LEVEL IRQ_DEFAULT_PRIORITY>;
+		interrupt-names = "irq_1";
+		clocks = <&clock INTEL_SOCFPGA_CLOCK_UART>;
+		resets = <&reset RSTMGR_UART1_RSTLINE>;
+		status = "disabled";
+	};
+
 	i2c0: i2c@10c02800 {
 		compatible = "snps,designware-i2c";
 		reg = <0x10c02800 0x100>;

@@ -2,26 +2,28 @@
    :name: USB Host Mass Storage
    :relevant-api: usb_host_core_api
 
-   Mount USB flash drives via the host MSC class on Versal APU.
+   Mount USB flash drives via the host MSC class (DWC2 or DWC3).
 
 Overview
 ********
 
 This sample demonstrates USB host enumeration, MSC Bulk-Only transport bring-up,
-FatFs ``disk_access`` binding, and an interactive ``fs`` shell on the in-tree
-``versal_apu`` board with ``snps,dwc3`` xHCI.
+FatFs ``disk_access`` binding, and an interactive ``fs`` shell. Supported
+controllers include ``snps,dwc3`` xHCI (Versal APU, Agilex5 USB3.1) and
+``snps,dwc2`` (Agilex5 USB 2.0 OTG).
 
 Requirements
 ************
 
-This sample uses the USB host stack and requires the Synopsys DWC3 xHCI host
-controller on ``versal_apu``. A USB MSC stick (optionally behind a hub) is
-required for runtime testing.
+This sample uses the USB host stack and a board with a DWC2 or DWC3 host
+controller enabled in the sample board overlay. A USB MSC stick (optionally
+behind a hub) is required for runtime testing.
 
 Building and Running
 ********************
 
-The sample can be built and flashed as follows:
+Versal APU (DWC3)
+=================
 
 .. zephyr-app-commands::
    :zephyr-app: samples/subsys/usb/host_msc
@@ -32,6 +34,28 @@ The sample can be built and flashed as follows:
 
 The USB host node is added under ``&soc`` (see ``boards/versal_apu.overlay``,
 mirrored in ``boards/amd/versal_apu/usb_host.overlay``).
+
+Agilex5 SoCDK (DWC2 or DWC3)
+============================
+
+Default board conf/overlay enable DWC3/xHCI on ``uart0`` (including the
+xHCI second-reset enum quirk). ``UHC_DWC2`` / ``UHC_DWC3`` follow the enabled
+compatible. For DWC2 (USB 2.0 OTG on ``uart1``), set ``FILE_SUFFIX=dwc2`` so
+``boards/intel_socfpga_agilex5_socdk_dwc2.overlay`` replaces the default
+overlay (avoids enabling both controllers):
+
+.. zephyr-app-commands::
+   :zephyr-app: samples/subsys/usb/host_msc
+   :board: intel_socfpga_agilex5_socdk/agilex5
+   :goals: build
+   :compact:
+
+.. zephyr-app-commands::
+   :zephyr-app: samples/subsys/usb/host_msc
+   :board: intel_socfpga_agilex5_socdk/agilex5
+   :goals: build
+   :gen-args: -DFILE_SUFFIX=dwc2
+   :compact:
 
 Real Versal hardware needs a **PDI from your Vivado/Vitis design** (not shipped
 with Zephyr). When using the ``xsdb`` runner, pass your PDI explicitly if the

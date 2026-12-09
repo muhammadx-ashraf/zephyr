@@ -1,0 +1,27 @@
+/*
+ * Copyright (C) 2024 Intel Corporation
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Agilex5 USB 2.0 OTG (DWC2) host for the host MSC sample (console on uart1).
+ * Selected with -DFILE_SUFFIX=dwc2 (replaces the default DWC3 board overlay).
+ */
+
+/ {
+	chosen {
+		zephyr,console = &uart1;
+		zephyr,shell-uart = &uart1;
+	};
+};
+
+&uart0 {
+	status = "disabled";
+};
+
+&uart1 {
+	current-speed = <115200>;
+	status = "okay";
+};
+
+zephyr_uhc0: &usb_otg {
+	status = "okay";
+};

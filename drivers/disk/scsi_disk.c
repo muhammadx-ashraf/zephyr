@@ -128,6 +128,15 @@ static int scsi_disk_xfer_blocks_aligned(struct scsi_disk *ctx, uint64_t lba, ui
 			ret = scsi_io_read(ctx->sdev, lba, chunk, ptr, len);
 		}
 
+		/*
+		 * Some MSC sticks protocol-STALL CSW on writes; BOT recovers but a
+		 * late -EIO can still surface. One settle+retry covers FatFs sync/unlink.
+		 */
+		if ((ret == -EIO || ret == -EPIPE) && write) {
+			k_msleep(20);
+			ret = scsi_io_write(ctx->sdev, lba, chunk, ptr, len);
+		}
+
 		if (ret != 0) {
 			return ret;
 		}
@@ -165,6 +174,10 @@ static int scsi_disk_xfer_blocks(struct scsi_disk *ctx, uint64_t lba, uint32_t b
 		if (write) {
 			(void)memcpy(ctx->bounce_buf, (uint8_t *)buf, len);
 			ret = scsi_io_write(ctx->sdev, lba, chunk, ctx->bounce_buf, len);
+			if (ret == -EIO || ret == -EPIPE) {
+				k_msleep(20);
+				ret = scsi_io_write(ctx->sdev, lba, chunk, ctx->bounce_buf, len);
+			}
 		} else {
 			ret = scsi_io_read(ctx->sdev, lba, chunk, ctx->bounce_buf, len);
 			if (ret == 0) {

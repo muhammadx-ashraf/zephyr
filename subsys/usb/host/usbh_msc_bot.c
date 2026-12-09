@@ -807,11 +807,12 @@ static int msc_bbb_csw_in(struct usb_device *udev, const struct usbh_msc_iface *
 		}
 
 		if (csw_stall_retries == 0U) {
-			LOG_WRN("msc_bbb(%s): CSW IN stall, clear HALT and retry CSW", phase);
+			LOG_DBG("msc_bbb(%s): CSW IN stall, clear HALT and retry CSW", phase);
 			ret = msc_bot_recover_bulk_in_protocol_stall(udev, msc->ep_in_addr,
 								     msc->ep_out_addr, uhc_host,
 								     phase, "CSW STALL (1st)");
 			if (ret != 0) {
+				LOG_WRN("msc_bbb(%s): CSW STALL recovery failed (%d)", phase, ret);
 				msc_bbb_discard_data_in(udev, data_in_out);
 				return ret;
 			}

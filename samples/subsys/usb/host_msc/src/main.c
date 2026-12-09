@@ -235,6 +235,14 @@ static void usb_host_msc_try_bringup(struct usb_device *udev)
 		k_msleep(200);
 		err = usb_host_msc_storage_bringup(udev, uhs_ctx.dev);
 	}
+	/*
+	 * Spurious CSC during first configure tears down the udev (-EPERM/-ENODEV).
+	 * A reconnect CONFIGURED notification will rescan; avoid a hard error here.
+	 */
+	if (err == -EPERM || err == -ENODEV) {
+		LOG_DBG("main: MSC bringup %d during enumerate — wait for reconnect", err);
+		return;
+	}
 #else
 	err = usbh_device_still_connected(udev) ? 0 : -ENODEV;
 #endif

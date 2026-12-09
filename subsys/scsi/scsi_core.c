@@ -604,6 +604,7 @@ int scsi_synchronize_cache_10(struct scsi_device *sdev)
 {
 	int ret;
 	int last_ret = -EIO;
+	bool soft_io = false;
 
 	if (sdev == NULL) {
 		return -EINVAL;
@@ -613,6 +614,10 @@ int scsi_synchronize_cache_10(struct scsi_device *sdev)
 	if (sdev->state == SCSI_DEV_REMOVED) {
 		(void)k_mutex_unlock(&sdev->lock);
 		return -ENODEV;
+	}
+	if (sdev->no_sync_cache) {
+		(void)k_mutex_unlock(&sdev->lock);
+		return 0;
 	}
 	(void)k_mutex_unlock(&sdev->lock);
 
@@ -629,15 +634,29 @@ int scsi_synchronize_cache_10(struct scsi_device *sdev)
 			return 0;
 		}
 
-		if (scsi_sync_cache_sense_nonfatal(&xfer)) {
-			LOG_DBG("SYNCHRONIZE CACHE(10) non-fatal "
-				"(key=0x%x asc=0x%02x ascq=0x%02x); "
-				"no explicit flush",
-				xfer.sense.key, xfer.sense.asc, xfer.sense.ascq);
+		if (scsi_sync_cache_sense_nonfatal(&xfer) || last_ret == -ENOTSUP) {
+			LOG_DBG("SYNCHRONIZE CACHE(10) unsupported/non-fatal "
+				"(ret=%d key=0x%x asc=0x%02x); skipping further syncs",
+				last_ret, xfer.sense.key, xfer.sense.asc);
+			(void)k_mutex_lock(&sdev->lock, K_FOREVER);
+			sdev->no_sync_cache = true;
+			(void)k_mutex_unlock(&sdev->lock);
 			return 0;
 		}
 
-		if (last_ret != -EIO && last_ret != -EAGAIN) {
+		/*
+		 * Real medium/hardware CHECK CONDITION must still fail. Bare
+		 * -EIO/-EPIPE (CSW STALL, empty sense) is soft for FatFs flush.
+		 */
+		if (scsi_sense_valid(&xfer.sense) &&
+		    (xfer.sense.key == SCSI_SENSE_KEY_MEDIUM_ERROR ||
+		     xfer.sense.key == SCSI_SENSE_KEY_HARDWARE_ERROR)) {
+			return last_ret;
+		}
+
+		soft_io = (last_ret == -EIO || last_ret == -EPIPE);
+
+		if (last_ret != -EIO && last_ret != -EPIPE && last_ret != -EAGAIN) {
 			return last_ret;
 		}
 
@@ -645,6 +664,21 @@ int scsi_synchronize_cache_10(struct scsi_device *sdev)
 			(void)scsi_test_unit_ready(sdev);
 			k_msleep(CONFIG_SCSI_SYNC_CACHE_RETRY_DELAY_MS);
 		}
+	}
+
+	/*
+	 * USB MSC often protocol-STALLs CSW on this opcode without usable sense.
+	 * WRITE(10) already committed the FatFs dirty sectors; treat flush as a
+	 * no-op so f_sync / f_unlink do not surface FR_DISK_ERR (-EIO).
+	 */
+	if (soft_io) {
+		LOG_DBG("SYNCHRONIZE CACHE(10) transport err %d after retries; "
+			"skipping further syncs",
+			last_ret);
+		(void)k_mutex_lock(&sdev->lock, K_FOREVER);
+		sdev->no_sync_cache = true;
+		(void)k_mutex_unlock(&sdev->lock);
+		return 0;
 	}
 
 	return last_ret;

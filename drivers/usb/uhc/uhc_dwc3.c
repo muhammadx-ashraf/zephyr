@@ -231,6 +231,8 @@ static int uhc_dwc3_init(const struct device *dev)
 	k_sem_init(&priv->cmd_sem, 0, 1);
 	k_mutex_init(&priv->evt_mutex);
 	k_work_init(&priv->event_work, xhci_event_work_handler);
+	atomic_set(&priv->disc_pending_mask, 0);
+	k_work_init_delayable(&priv->disc_debounce_work, xhci_disc_debounce_work_handler);
 
 	DEVICE_MMIO_NAMED_MAP(dev, core, K_MEM_CACHE_NONE);
 	if (cfg->usb2_wrapper_present) {

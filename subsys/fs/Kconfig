@@ -92,6 +92,17 @@ config FILE_SYSTEM_SHELL_LS_SIZE
 	  While listing files in the file system shell, also list the size of
 	  each file.
 
+config FILE_SYSTEM_SHELL_IO_BUFFER_SIZE
+	int "File system shell I/O buffer size"
+	default 64
+	range 64 1048576
+	depends on HEAP_MEM_POOL_SIZE > 0
+	help
+	  Byte size of the heap buffer used by streaming fs shell commands
+	  (cp, cat, write). Values near the storage device transfer size (for
+	  example 4096 or 16384) avoid thousands of tiny FatFS/USB transactions
+	  on large transfers.
+
 endif # FILE_SYSTEM_SHELL
 
 config FILE_SYSTEM_MKFS

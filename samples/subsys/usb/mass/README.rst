@@ -24,6 +24,18 @@ in :zephyr_file:`samples/subsys/usb/mass/boards` in the Zephyr project tree.
 The selection between a RAM-based or a FLASH-based disk and file system
 can be chosen passing Kconfig configuration via the -D command-line switch.
 
+Intel SoC FPGA Agilex5 (DWC3)
+=============================
+
+The board files enable a RAM disk with FAT and select the USB device
+controller in DT. The overlay uses DWC3 (``usb31``) on ``uart0``.
+
+.. zephyr-app-commands::
+   :zephyr-app: samples/subsys/usb/mass
+   :board: intel_socfpga_agilex5_socdk
+   :goals: build
+   :compact:
+
 RAM-disk Example without any file system
 ========================================
 

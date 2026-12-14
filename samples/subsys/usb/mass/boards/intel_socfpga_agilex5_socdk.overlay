@@ -1,0 +1,28 @@
+/*
+ * Copyright (C) 2024 Intel Corporation
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Agilex5 mass overlay: DWC3 device mode on usb31 with a RAM disk.
+ */
+
+zephyr_udc0: &usb31 {
+	status = "okay";
+};
+
+/* Board enables SDMMC; this sample uses RAM only. */
+&sdmmc {
+	status = "disabled";
+
+	mmc {
+		status = "disabled";
+	};
+};
+
+/ {
+	ramdisk0 {
+		compatible = "zephyr,ram-disk";
+		disk-name = "RAM";
+		sector-size = <512>;
+		sector-count = <192>;
+	};
+};

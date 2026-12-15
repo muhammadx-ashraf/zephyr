@@ -587,6 +587,8 @@ struct udc_dwc3_data {
 	bool three_stage;
 	/* Bus reset seen; ignore EP0 events until CONNECTDONE re-arms */
 	bool bus_resetting;
+	/* EP0 DepEndXfer issued on USBRst; CONNECTDONE must wait before StartXfer */
+	bool ep0_endxfer_pending;
 	/* Serialize DEPCMD register access across SMP (API vs event worker) */
 	struct k_mutex cmd_mutex;
 };
@@ -629,6 +631,13 @@ struct udc_dwc3_vendor_quirks_api {
 	 * the core; a second soft-reset can break the PHY/ref clock.
 	 */
 	bool skip_core_soft_reset;
+	/*
+	 * When true, do not set GUCTL2.Rst_actbitlater. That bit is not
+	 * available on DWC_usb31; using it makes CMDACT clear before EndXfer
+	 * is finished, so CONNECTDONE StartXfer can race. Those platforms
+	 * instead hold CONNECTDONE until EndXfer is idle (plus a short settle).
+	 */
+	bool skip_rst_actbitlater;
 };
 
 /* Helper for accessing vendor quirks */
@@ -919,6 +928,65 @@ static void udc_dwc3_depcmd_end_xfer(const struct device *const dev,
 	k_mutex_unlock(&priv->cmd_mutex);
 
 	LOG_DBG("DepEndXfer done ep=0x%02x", ep_data->cfg.addr);
+}
+
+/*
+ * Issue DepEndXfer without waiting for CMDACT. Used on USBRst so the event
+ * worker can reach CONNECTDONE and hold StartXfer until EndXfer is idle.
+ */
+static void udc_dwc3_depcmd_end_xfer_nowait(const struct device *const dev,
+					    struct udc_dwc3_ep_data *const ep_data,
+					    uint32_t flags)
+{
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
+	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
+	uint32_t cmd;
+
+	k_mutex_lock(&priv->cmd_mutex, K_FOREVER);
+	cmd = flags | UDC_DWC3_DEPCMD_DEPENDXFER |
+	      FIELD_PREP(UDC_DWC3_DEPCMD_XFERRSCIDX_MASK, ep_data->xferrscidx);
+	sys_write32(cmd | UDC_DWC3_DEPCMD_CMDACT,
+		    base + UDC_DWC3_DEPCMD(ep_data->epn));
+	k_mutex_unlock(&priv->cmd_mutex);
+
+	LOG_DBG("DepEndXfer issued (nowait) ep=0x%02x", ep_data->cfg.addr);
+}
+
+static bool udc_dwc3_ep0_cmdact_busy(const struct device *const dev)
+{
+	const mm_reg_t base = DEVICE_MMIO_NAMED_GET(dev, base);
+	uint32_t in_cmd = sys_read32(base + UDC_DWC3_DEPCMD(1));
+	uint32_t out_cmd = sys_read32(base + UDC_DWC3_DEPCMD(0));
+
+	return ((in_cmd | out_cmd) & UDC_DWC3_DEPCMD_CMDACT) != 0U;
+}
+
+/* Hold CONNECTDONE StartXfer until EP0 EndXfer is idle. */
+static void udc_dwc3_hold_connect_done_for_endxfer(const struct device *const dev)
+{
+	struct udc_dwc3_data *const priv = udc_get_private(dev);
+	k_timepoint_t end = sys_timepoint_calc(K_MSEC(1000));
+
+	if (!priv->ep0_endxfer_pending) {
+		return;
+	}
+
+	while (udc_dwc3_ep0_cmdact_busy(dev)) {
+		if (sys_timepoint_expired(end)) {
+			LOG_ERR("CONNECTDONE: EndXfer still busy, proceeding");
+			break;
+		}
+	}
+
+	/*
+	 * DWC_usb31: without Rst_actbitlater, CMDACT may still clear before
+	 * the controller is ready for StartXfer (Linux uses ~100us).
+	 */
+	if (udc_dwc3_vendor_quirks.skip_rst_actbitlater) {
+		k_busy_wait(100);
+	}
+
+	priv->ep0_endxfer_pending = false;
 }
 
 static void udc_dwc3_depcmd_start_config(const struct device *const dev,
@@ -1281,9 +1349,11 @@ static void udc_dwc3_on_soft_reset(const struct device *const dev)
 	LOG_WRN("GCTL=0x%08x (want PRTCAP=DEVICE, readback)",
 		sys_read32(base + UDC_DWC3_GCTL));
 
-	reg = sys_read32(base + UDC_DWC3_GUCTL2);
-	reg |= UDC_DWC3_GUCTL2_RST_ACTBITLATER;
-	sys_write32(reg, base + UDC_DWC3_GUCTL2);
+	if (!udc_dwc3_vendor_quirks.skip_rst_actbitlater) {
+		reg = sys_read32(base + UDC_DWC3_GUCTL2);
+		reg |= UDC_DWC3_GUCTL2_RST_ACTBITLATER;
+		sys_write32(reg, base + UDC_DWC3_GUCTL2);
+	}
 
 	/* Set the USB device configuration, including max supported speed */
 	sys_write32(UDC_DWC3_DCFG_PERFRINT_90, base + UDC_DWC3_DCFG);
@@ -1336,19 +1406,23 @@ static void udc_dwc3_on_usb_reset(const struct device *const dev)
 
 	/*
 	 * Stop software EP0 state until CONNECTDONE reconfigs MPS and re-arms
-	 * SETUP. End any busy EP0 transfer (Linux/SNPS USBRst handling).
+	 * SETUP. Issue DepEndXfer without waiting; CONNECTDONE holds StartXfer
+	 * until CMDACT is clear (and a short settle on DWC_usb31).
 	 */
 	priv->bus_resetting = true;
 	priv->three_stage = false;
+	priv->ep0_endxfer_pending = false;
 	atomic_set(&priv->expected_xfer, 0);
 
 	if (udc_ep_is_busy(&cfg->ep_data_in[0].cfg)) {
-		udc_dwc3_depcmd_end_xfer(dev, &cfg->ep_data_in[0],
-					 UDC_DWC3_DEPCMD_HIPRI_FORCERM);
+		udc_dwc3_depcmd_end_xfer_nowait(dev, &cfg->ep_data_in[0],
+						UDC_DWC3_DEPCMD_HIPRI_FORCERM);
+		priv->ep0_endxfer_pending = true;
 	}
 	if (udc_ep_is_busy(&cfg->ep_data_out[0].cfg)) {
-		udc_dwc3_depcmd_end_xfer(dev, &cfg->ep_data_out[0],
-					 UDC_DWC3_DEPCMD_HIPRI_FORCERM);
+		udc_dwc3_depcmd_end_xfer_nowait(dev, &cfg->ep_data_out[0],
+						UDC_DWC3_DEPCMD_HIPRI_FORCERM);
+		priv->ep0_endxfer_pending = true;
 	}
 
 	udc_dwc3_set_address(dev, 0);
@@ -1365,6 +1439,9 @@ static void udc_dwc3_on_connect_done(const struct device *const dev)
 	struct udc_ep_config *ep_out = udc_get_ep_cfg(dev, USB_CONTROL_EP_OUT);
 	struct udc_ep_config *ep_in = udc_get_ep_cfg(dev, USB_CONTROL_EP_IN);
 	int mps = 64;
+
+	/* Do not DepCfg/StartXfer until EP0 EndXfer from USBRst is idle */
+	udc_dwc3_hold_connect_done_for_endxfer(dev);
 
 	/* Adjust parameters against the connection speed */
 	switch (sys_read32(base + UDC_DWC3_DSTS) & UDC_DWC3_DSTS_CONNECTSPD_MASK) {
